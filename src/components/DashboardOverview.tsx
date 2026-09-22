@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Wallet, 
   TrendingUp, 
@@ -24,8 +24,8 @@ import { ReceiptModal } from './ReceiptModal';
 interface DashboardOverviewProps {
   transactions: Transaction[];
   mosqueProfile: MosqueProfile;
-  selectedMonth: number; // 1-12
-  selectedYear: number;
+  selectedMonth?: number; // 1-12
+  selectedYear?: number;
   posDanaList?: string[];
   businessUnits?: MosqueBusinessUnit[];
   businessRecords?: BusinessRecord[];
@@ -47,6 +47,21 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   onSelectFundFilter,
 }) => {
   const [activeReceiptTrx, setActiveReceiptTrx] = useState<Transaction | null>(null);
+
+  // Real-time current actual month and year
+  const now = new Date();
+  const currentActualMonth = now.getMonth() + 1; // 1-12
+  const currentActualYear = now.getFullYear();
+
+  // Active month & year defaults strictly to the current actual month
+  const [activeMonth, setActiveMonth] = useState<number>(() => selectedMonth || currentActualMonth);
+  const [activeYear, setActiveYear] = useState<number>(() => selectedYear || currentActualYear);
+
+  useEffect(() => {
+    if (selectedMonth) setActiveMonth(selectedMonth);
+    if (selectedYear) setActiveYear(selectedYear);
+  }, [selectedMonth, selectedYear]);
+
   // Compute overall financial totals
   const totalCombinedIncome = transactions
     .filter(t => t.jenis === 'pemasukan')
@@ -58,8 +73,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
   const totalCombinedBalance = totalCombinedIncome - totalCombinedExpense;
 
-  // Compute current month totals
-  const currentMonthStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+  // Compute active month totals (strictly follows current month)
+  const currentMonthStr = `${activeYear}-${String(activeMonth).padStart(2, '0')}`;
   
   const currentMonthTransactions = transactions.filter(t => t.tanggal.startsWith(currentMonthStr));
   
@@ -145,9 +160,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     return dateStr;
   };
 
-  // Recent 6 transactions sorted from start date (ascending date)
+  // Recent 6 transactions sorted descending (newest first)
   const recentTransactions = [...transactions]
-    .sort((a, b) => a.tanggal.localeCompare(b.tanggal))
+    .sort((a, b) => new Date(b.tanggal).getTime() - new Date(a.tanggal).getTime())
     .slice(0, 6);
 
   const monthNamesIndonesian = [
@@ -189,6 +204,90 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               </p>
             </div>
           </div>
+
+          {/* Current Month Active Badge */}
+          <div className="flex items-center gap-3 bg-white/10 backdrop-blur-md px-4 py-3 rounded-xl border border-white/15 text-white shrink-0 self-start md:self-auto shadow-xs">
+            <div className="w-10 h-10 rounded-lg bg-emerald-500/30 flex items-center justify-center border border-emerald-400/30">
+              <Calendar className="w-5 h-5 text-amber-300" />
+            </div>
+            <div>
+              <div className="text-[10px] uppercase font-bold tracking-wider text-emerald-200 flex items-center gap-1.5">
+                <span>Periode Berjalan</span>
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              </div>
+              <div className="text-sm sm:text-base font-extrabold text-white">
+                {monthNamesIndonesian[activeMonth - 1]} {activeYear}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Month Selector Bar / Indikator Bulan Sekarang */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3.5 rounded-xl border border-slate-200 shadow-xs">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold">
+            <Calendar className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-slate-800">
+                Ringkasan Kas Ikhtisar:
+              </span>
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                activeMonth === currentActualMonth && activeYear === currentActualYear
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-100 text-amber-800 border-amber-200'
+              }`}>
+                {activeMonth === currentActualMonth && activeYear === currentActualYear
+                  ? 'Bulan Sekarang'
+                  : 'Periode Lain'}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Menampilkan mutasi & arus kas DKM untuk bulan <strong className="text-slate-700">{monthNamesIndonesian[activeMonth - 1]} {activeYear}</strong>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 self-end sm:self-auto">
+          <select
+            value={activeMonth}
+            onChange={(e) => setActiveMonth(Number(e.target.value))}
+            aria-label="Pilih Bulan Ikhtisar"
+            className="text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 cursor-pointer"
+          >
+            {monthNamesIndonesian.map((m, idx) => (
+              <option key={idx + 1} value={idx + 1}>
+                {m}
+              </option>
+            ))}
+          </select>
+          <select
+            value={activeYear}
+            onChange={(e) => setActiveYear(Number(e.target.value))}
+            aria-label="Pilih Tahun Ikhtisar"
+            className="text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 cursor-pointer"
+          >
+            {[currentActualYear - 2, currentActualYear - 1, currentActualYear, currentActualYear + 1].map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+          {(activeMonth !== currentActualMonth || activeYear !== currentActualYear) && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveMonth(currentActualMonth);
+                setActiveYear(currentActualYear);
+              }}
+              className="text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 rounded-lg border border-emerald-200 transition cursor-pointer"
+              title="Kembali ke bulan sekarang"
+            >
+              Bulan Sekarang
+            </button>
+          )}
         </div>
       </div>
 
@@ -218,7 +317,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Inflow {monthNamesIndonesian[selectedMonth - 1]} {selectedYear}
+              Inflow {monthNamesIndonesian[activeMonth - 1]} {activeYear}
             </span>
             <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold">
               <TrendingUp className="w-5 h-5 text-emerald-600" />
@@ -238,7 +337,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Outflow {monthNamesIndonesian[selectedMonth - 1]} {selectedYear}
+              Outflow {monthNamesIndonesian[activeMonth - 1]} {activeYear}
             </span>
             <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center font-bold">
               <TrendingDown className="w-5 h-5 text-rose-600" />
@@ -324,11 +423,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
                 <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                   <div className="bg-emerald-50/60 p-1.5 rounded-md border border-emerald-100 flex items-center justify-between">
-                    <span className="text-emerald-800 font-semibold text-[9px]">Masuk</span>
+                    <span className="text-emerald-800 font-semibold text-[9px]">Masuk ({monthNamesIndonesian[activeMonth - 1].slice(0, 3)})</span>
                     <span className="font-bold text-emerald-700 text-[10px]">+Rp {item.monthIncome.toLocaleString('id-ID')}</span>
                   </div>
                   <div className="bg-rose-50/60 p-1.5 rounded-md border border-rose-100 flex items-center justify-between">
-                    <span className="text-rose-800 font-semibold text-[9px]">Keluar</span>
+                    <span className="text-rose-800 font-semibold text-[9px]">Keluar ({monthNamesIndonesian[activeMonth - 1].slice(0, 3)})</span>
                     <span className="font-bold text-rose-700 text-[10px]">-Rp {item.monthExpense.toLocaleString('id-ID')}</span>
                   </div>
                 </div>

@@ -426,9 +426,14 @@ export default function App() {
   // Selected Fund Filter for Transaction List
   const [selectedFundFilter, setSelectedFundFilter] = useState<FundCategory | 'semua'>('semua');
 
-  // Selected Month/Year for Monthly Report
-  const [reportMonth, setReportMonth] = useState<number>(8);
-  const [reportYear, setReportYear] = useState<number>(2026);
+  // Real-time Current Month and Year
+  const currentDate = new Date();
+  const currentActualMonth = currentDate.getMonth() + 1;
+  const currentActualYear = currentDate.getFullYear();
+
+  // Selected Month/Year for Monthly Report (defaults to current month and year)
+  const [reportMonth, setReportMonth] = useState<number>(() => new Date().getMonth() + 1);
+  const [reportYear, setReportYear] = useState<number>(() => new Date().getFullYear());
 
   // Modal States
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -1368,8 +1373,8 @@ export default function App() {
               <DashboardOverview
                 transactions={transactions}
                 mosqueProfile={mosqueProfile}
-                selectedMonth={reportMonth}
-                selectedYear={reportYear}
+                selectedMonth={currentActualMonth}
+                selectedYear={currentActualYear}
                 posDanaList={posDanaList}
                 businessUnits={businessUnits}
                 businessRecords={businessRecords}
