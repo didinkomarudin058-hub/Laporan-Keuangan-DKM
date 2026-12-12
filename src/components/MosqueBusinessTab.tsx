@@ -224,16 +224,9 @@ export const MosqueBusinessTab: React.FC<MosqueBusinessTabProps> = ({
 
     if (mode === 'bulanan') {
       const monthKey = `${year}-${String(month).padStart(2, '0')}`;
-      const periodPayments = payments.filter((p) => {
-        if (tenant.tipePeriode === 'tahunan') {
-          return (
-            p.tahunKey === year ||
-            p.periode.includes(String(year)) ||
-            p.tanggal.startsWith(String(year))
-          );
-        }
-        return p.bulanTahunKey === monthKey || p.tanggal.startsWith(monthKey);
-      });
+      const periodPayments = payments.filter(
+        (p) => p.bulanTahunKey === monthKey || p.tanggal.startsWith(monthKey)
+      );
       hasilBayar = periodPayments.reduce((sum, p) => sum + (p.nominal || 0), 0);
     } else if (mode === 'tahunan') {
       const yearStr = String(year);
@@ -369,9 +362,13 @@ export const MosqueBusinessTab: React.FC<MosqueBusinessTabProps> = ({
   ]);
 
   // Filtered tenants for rekap report based on selected period
+  // Penyewa tahunan tidak ditampilkan di rekap bulanan, hanya di rekap tahunan (dan semua)
   const rekapFilteredTenants = useMemo(() => {
+    if (rekapPeriodMode === 'bulanan') {
+      return landTenants.filter((t) => t.tipePeriode !== 'tahunan');
+    }
     return landTenants;
-  }, [landTenants]);
+  }, [landTenants, rekapPeriodMode]);
 
   const rekapStats = useMemo(() => {
     let totalTagihan = 0;
@@ -383,7 +380,7 @@ export const MosqueBusinessTab: React.FC<MosqueBusinessTabProps> = ({
     let countCicilan = 0;
     let countBelumBayar = 0;
 
-    landTenants.forEach((t) => {
+    rekapFilteredTenants.forEach((t) => {
       const data = getTenantRekapData(t, rekapPeriodMode, rekapSelectedMonth, rekapSelectedYear);
       totalTagihan += data.targetTarifAsli;
       totalBayar += data.nilaiBayar;
@@ -404,9 +401,9 @@ export const MosqueBusinessTab: React.FC<MosqueBusinessTabProps> = ({
       countLunas,
       countCicilan,
       countBelumBayar,
-      totalPenyewa: landTenants.length,
+      totalPenyewa: rekapFilteredTenants.length,
     };
-  }, [landTenants, rekapPeriodMode, rekapSelectedMonth, rekapSelectedYear]);
+  }, [rekapFilteredTenants, rekapPeriodMode, rekapSelectedMonth, rekapSelectedYear]);
 
   const handlePrintRekapSewa = () => {
     window.print();
@@ -1349,6 +1346,23 @@ export const MosqueBusinessTab: React.FC<MosqueBusinessTabProps> = ({
               </div>
             </div>
 
+            {rekapPeriodMode === 'bulanan' &&
+              landTenants.some((t) => t.tipePeriode === 'tahunan') && (
+                <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-[11px] text-amber-900 flex items-center justify-between gap-2 print:hidden shrink-0">
+                  <span>
+                    Penyewa skema <strong>Tahunan</strong> tidak ditampilkan pada rekap bulanan (hanya tampil di rekap{' '}
+                    <strong>Tahunan</strong>).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRekapPeriodMode('tahunan')}
+                    className="font-bold underline text-amber-950 hover:text-emerald-800 shrink-0 cursor-pointer"
+                  >
+                    Buka Rekap Tahunan
+                  </button>
+                </div>
+              )}
+
             {/* Printable Sheet */}
             <div className="overflow-y-auto flex-1 p-4 sm:p-6 bg-slate-50/50">
               <div
@@ -1466,6 +1480,11 @@ export const MosqueBusinessTab: React.FC<MosqueBusinessTabProps> = ({
                                 <span className="text-[10px] text-slate-500">
                                   {t.peruntukanUsaha || '-'}
                                   {t.luasLahan ? ` (${t.luasLahan})` : ''}
+                                  {t.tipePeriode === 'tahunan' && (
+                                    <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 font-semibold text-[9px]">
+                                      Tahunan
+                                    </span>
+                                  )}
                                 </span>
                               </td>
                               <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-800 border-r border-slate-200">
