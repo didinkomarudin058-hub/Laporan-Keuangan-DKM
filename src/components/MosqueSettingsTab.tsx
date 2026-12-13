@@ -64,6 +64,7 @@ export interface MosqueSettingsTabProps {
   // Initial sub-tab
   defaultSubTab?: 'profile' | 'categories' | 'account' | 'backup' | 'pwa';
   onOpenPwaModal?: () => void;
+  onAccountDeleted?: () => void;
 }
 
 export const MosqueSettingsTab: React.FC<MosqueSettingsTabProps> = ({
@@ -93,6 +94,7 @@ export const MosqueSettingsTab: React.FC<MosqueSettingsTabProps> = ({
   onResetData,
   defaultSubTab = 'profile',
   onOpenPwaModal,
+  onAccountDeleted,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<
     'profile' | 'categories' | 'account' | 'backup' | 'pwa'
@@ -834,7 +836,7 @@ export const MosqueSettingsTab: React.FC<MosqueSettingsTabProps> = ({
               </p>
             </div>
 
-            <AuthAccountTab currentUser={currentUser} />
+            <AuthAccountTab currentUser={currentUser} onAccountDeleted={onAccountDeleted} />
           </div>
         )}
 

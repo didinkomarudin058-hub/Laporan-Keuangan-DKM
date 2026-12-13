@@ -1328,10 +1328,39 @@ export default function App() {
     }
   };
 
-  // Auto-sync anonymous public ID only when NOT logged into an authenticated DKM account
+  const handleAccountDeleted = () => {
+    setTransactions(initialTransactions);
+    setMosqueProfile(initialMosqueProfile);
+    setCategoriesPemasukan(CATEGORIES_PEMASUKAN);
+    setCategoriesPengeluaran(CATEGORIES_PENGELUARAN);
+    setCategoriesSewa(CATEGORIES_SEWA);
+    setPosDanaList(DEFAULT_POS_DANA);
+    setMetodePembayaranList(DEFAULT_METODE_PEMBAYARAN);
+    setBusinessUnits(initialBusinessUnits);
+    setBusinessRecords(initialBusinessRecords);
+    setLandTenants(initialLandTenants);
+    localStorage.removeItem(STORAGE_KEY_TRANSACTIONS);
+    localStorage.removeItem(STORAGE_KEY_PROFILE);
+    localStorage.removeItem(STORAGE_KEY_CATEGORIES_PEMASUKAN);
+    localStorage.removeItem(STORAGE_KEY_CATEGORIES_PENGELUARAN);
+    localStorage.removeItem(STORAGE_KEY_CATEGORIES_SEWA);
+    localStorage.removeItem(STORAGE_KEY_POS_DANA);
+    localStorage.removeItem(STORAGE_KEY_METODE_PEMBAYARAN);
+    localStorage.removeItem(STORAGE_KEY_BUSINESS_UNITS);
+    localStorage.removeItem(STORAGE_KEY_BUSINESS_RECORDS);
+    localStorage.removeItem(STORAGE_KEY_LAND_TENANTS);
+    setToastMessage('Akun berhasil dihapus.');
+    setTimeout(() => setToastMessage(null), 3500);
+  };
+
+  // Auto-sync anonymous public ID only when NOT logged into an authenticated DKM account and local data is non-demo
   // (Authenticated accounts pull from Firestore via subscribeFirestoreData so a new device never overwrites cloud data)
   useEffect(() => {
-    if (!dkmParam && !isPublicMode && !currentUser?.uid) {
+    const hasCustomLocalData =
+      !/Al-Barokah/i.test(mosqueProfile?.namaMasjid || '') ||
+      transactions.some((t) => !initialTransactions.some((d) => d.id === t.id));
+
+    if (!dkmParam && !isPublicMode && !currentUser?.uid && hasCustomLocalData) {
       const publicSyncId = getOrCreateMosquePublicId();
       saveSettingsToFirestore(publicSyncId, {
         mosqueProfile,
@@ -1660,6 +1689,7 @@ export default function App() {
                 onResetData={handleResetData}
                 defaultSubTab={settingsDefaultTab}
                 onOpenPwaModal={() => setIsPwaModalOpen(true)}
+                onAccountDeleted={handleAccountDeleted}
               />
             )}
           </>

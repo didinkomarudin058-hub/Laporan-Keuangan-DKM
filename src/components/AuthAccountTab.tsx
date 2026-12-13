@@ -19,6 +19,9 @@ import {
   Laptop,
   Search,
   Database,
+  Trash2,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -30,17 +33,20 @@ import {
   resetOrUpdateAccountPassword,
   scanRecoverableMosqueAccounts,
   switchAndLinkAccountUid,
+  deleteCloudMosqueAccount,
   RecoverableMosqueAccount,
 } from '../lib/firebase';
 
 interface AuthAccountTabProps {
   currentUser: User | any | null;
   isSyncing?: boolean;
+  onAccountDeleted?: () => void;
 }
 
 export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
   currentUser,
   isSyncing = false,
+  onAccountDeleted,
 }) => {
   const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
 
@@ -59,6 +65,17 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
   const [isSyncChecking, setIsSyncChecking] = useState(false);
   const [isScanningCloud, setIsScanningCloud] = useState(false);
   const [recoveredAccounts, setRecoveredAccounts] = useState<RecoverableMosqueAccount[] | null>(null);
+
+  // Delete active account states
+  const [confirmDeleteActive, setConfirmDeleteActive] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [alsoDeleteCloudData, setAlsoDeleteCloudData] = useState(true);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+
+  // Delete specific cloud account item states
+  const [confirmDeleteCloudTarget, setConfirmDeleteCloudTarget] =
+    useState<RecoverableMosqueAccount | null>(null);
+  const [isDeletingCloudItem, setIsDeletingCloudItem] = useState(false);
 
   const handleScanCloudAccounts = async () => {
     setIsScanningCloud(true);
@@ -252,6 +269,77 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
     }
   };
 
+  const handleDeleteActiveAccount = async () => {
+    if (!currentUser?.uid) return;
+    if (deleteConfirmText.trim().toUpperCase() !== 'HAPUS') {
+      setErrorMsg('Ketik kata HAPUS pada kolom konfirmasi untuk menghapus akun.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setIsDeletingAccount(true);
+
+    const deletedEmail = currentUser.email || '';
+    const res = await deleteCloudMosqueAccount(currentUser.uid, {
+      email: deletedEmail,
+      deleteCloudData: alsoDeleteCloudData,
+      deleteAccountRegistry: true,
+      deleteFirebaseAuth: true,
+    });
+
+    setIsDeletingAccount(false);
+
+    if (!res.success) {
+      setErrorMsg(res.error || 'Gagal menghapus akun.');
+      return;
+    }
+
+    setConfirmDeleteActive(false);
+    setDeleteConfirmText('');
+    onAccountDeleted?.();
+    await handleScanCloudAccounts();
+
+    setSuccessMsg(
+      res.warning ||
+        `Akun ${deletedEmail || currentUser.uid}${
+          alsoDeleteCloudData ? ' beserta seluruh data Cloud-nya' : ''
+        } berhasil dihapus permanen.`
+    );
+  };
+
+  const handleDeleteCloudEntry = async (acc: RecoverableMosqueAccount) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setIsDeletingCloudItem(true);
+
+    const isActive = currentUser?.uid === acc.uid;
+    const res = await deleteCloudMosqueAccount(acc.uid, {
+      email: acc.email,
+      deleteCloudData: true,
+      deleteAccountRegistry: true,
+      deleteFirebaseAuth: isActive,
+    });
+
+    setIsDeletingCloudItem(false);
+
+    if (!res.success) {
+      setErrorMsg(res.error || 'Gagal menghapus data Cloud.');
+      return;
+    }
+
+    setConfirmDeleteCloudTarget(null);
+    if (res.deletedCurrentSession) {
+      onAccountDeleted?.();
+    }
+    await handleScanCloudAccounts();
+
+    setSuccessMsg(
+      res.warning ||
+        `Data "${acc.namaMasjid}" (${acc.totalTrxCount} transaksi) berhasil dihapus dari Cloud.`
+    );
+  };
+
   return (
     <div className="space-y-5">
       {/* Messages */}
@@ -340,23 +428,117 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
             <button
               type="button"
               onClick={handleQuickPasswordReset}
-              disabled={isLoading}
+              disabled={isLoading || isDeletingAccount}
               className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-semibold transition cursor-pointer"
             >
               <KeyRound className="w-3.5 h-3.5" />
               <span>Kirim Link Reset via Email</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleLogout}
-              disabled={isLoading}
-              className="bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs py-2 px-3.5 rounded-lg transition flex items-center gap-1.5 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Keluar Akun</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDeleteActive((v) => !v);
+                  setDeleteConfirmText('');
+                  setErrorMsg(null);
+                }}
+                disabled={isLoading || isDeletingAccount}
+                className="bg-slate-800 hover:bg-rose-950/80 text-rose-400 hover:text-rose-300 border border-rose-500/40 font-bold text-xs py-2 px-3 rounded-lg transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Hapus Akun</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={isLoading || isDeletingAccount}
+                className="bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs py-2 px-3.5 rounded-lg transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Keluar Akun</span>
+              </button>
+            </div>
           </div>
+
+          {confirmDeleteActive && (
+            <div className="bg-rose-950/60 border border-rose-500/50 rounded-xl p-4 space-y-3 mt-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <h5 className="text-xs font-extrabold text-rose-200">
+                      Hapus Akun Secara Permanen?
+                    </h5>
+                    <p className="text-[11px] text-rose-200/80 leading-relaxed">
+                      Tindakan ini akan menghapus akun <strong>{currentUser.email}</strong> dari sistem login Cloud dan tidak dapat dibatalkan.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDeleteActive(false);
+                    setDeleteConfirmText('');
+                  }}
+                  className="text-rose-300 hover:text-white p-1 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <label className="flex items-center gap-2 text-[11px] text-rose-100 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={alsoDeleteCloudData}
+                  onChange={(e) => setAlsoDeleteCloudData(e.target.checked)}
+                  className="rounded border-rose-400 text-rose-600 focus:ring-rose-500"
+                />
+                <span>Hapus juga seluruh data kas masjid, transaksi, usaha &amp; sewa di Cloud</span>
+              </label>
+
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold text-rose-200">
+                  Ketik <span className="font-mono bg-rose-900 px-1.5 py-0.5 rounded">HAPUS</span> untuk konfirmasi:
+                </label>
+                <input
+                  type="text"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="Ketik HAPUS..."
+                  className="w-full px-3 py-2 text-xs bg-slate-950/70 border border-rose-500/50 rounded-lg text-white placeholder:text-slate-500 focus:outline-none focus:border-rose-400"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmDeleteActive(false);
+                    setDeleteConfirmText('');
+                  }}
+                  disabled={isDeletingAccount}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-lg transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteActiveAccount}
+                  disabled={isDeletingAccount || deleteConfirmText.trim().toUpperCase() !== 'HAPUS'}
+                  className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-bold text-xs rounded-lg transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isDeletingAccount ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isDeletingAccount ? 'Menghapus...' : 'Ya, Hapus Akun Permanen'}</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         /* Not Logged In - Login / Register / Forgot Form */
@@ -667,10 +849,11 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
           <div className="space-y-2 pt-2 border-t border-amber-200/80">
             {recoveredAccounts.map((acc) => {
               const isActive = currentUser?.uid === acc.uid;
+              const isConfirmingDelete = confirmDeleteCloudTarget?.uid === acc.uid;
               return (
                 <div
                   key={acc.uid}
-                  className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                  className={`p-3 rounded-xl border space-y-2.5 ${
                     isActive
                       ? 'bg-emerald-50 border-emerald-300'
                       : !acc.isDemoOnly
@@ -678,40 +861,87 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
                       : 'bg-white/70 border-slate-200'
                   }`}
                 >
-                  <div className="space-y-0.5 min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-xs font-extrabold text-slate-900">
-                        {acc.namaMasjid}
-                      </span>
-                      {!acc.isDemoOnly && (
-                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          Data Asli
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-extrabold text-slate-900">
+                          {acc.namaMasjid}
                         </span>
-                      )}
-                      {isActive && (
-                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">
-                          Aktif Saat Ini
-                        </span>
-                      )}
+                        {!acc.isDemoOnly && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            Data Asli
+                          </span>
+                        )}
+                        {isActive && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">
+                            Aktif Saat Ini
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-600">
+                        {acc.totalTrxCount} transaksi ({acc.nonDemoTrxCount} transaksi asli) • {acc.tenantCount} data sewa
+                        {acc.email ? ` • Akun: ${acc.email}` : ''}
+                      </p>
+                      <p className="text-[10px] font-mono text-slate-400 truncate">
+                        UID: {acc.uid}
+                      </p>
                     </div>
-                    <p className="text-[11px] text-slate-600">
-                      {acc.totalTrxCount} transaksi ({acc.nonDemoTrxCount} transaksi asli) • {acc.tenantCount} data sewa
-                      {acc.email ? ` • Akun: ${acc.email}` : ''}
-                    </p>
-                    <p className="text-[10px] font-mono text-slate-400 truncate">
-                      UID: {acc.uid}
-                    </p>
+
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                      {!isActive && (
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreAccount(acc)}
+                          disabled={isLoading || isDeletingCloudItem}
+                          className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-lg transition shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          Pulihkan Data Ini
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmDeleteCloudTarget(isConfirmingDelete ? null : acc)
+                        }
+                        disabled={isLoading || isDeletingCloudItem}
+                        className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs rounded-lg transition flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                        title="Hapus akun & data ini dari Cloud"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Hapus</span>
+                      </button>
+                    </div>
                   </div>
 
-                  {!isActive && (
-                    <button
-                      type="button"
-                      onClick={() => handleRestoreAccount(acc)}
-                      disabled={isLoading}
-                      className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-lg transition shrink-0 cursor-pointer disabled:opacity-50"
-                    >
-                      Pulihkan Data Ini
-                    </button>
+                  {isConfirmingDelete && (
+                    <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <p className="text-[11px] text-rose-800 font-semibold">
+                        Hapus permanen akun &amp; data Cloud <strong>"{acc.namaMasjid}"</strong> ({acc.totalTrxCount} transaksi)?
+                      </p>
+                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteCloudTarget(null)}
+                          disabled={isDeletingCloudItem}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-[11px] rounded-lg transition cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCloudEntry(acc)}
+                          disabled={isDeletingCloudItem}
+                          className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] rounded-lg transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          {isDeletingCloudItem ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3 h-3" />
+                          )}
+                          <span>{isDeletingCloudItem ? 'Menghapus...' : 'Ya, Hapus Permanen'}</span>
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               );

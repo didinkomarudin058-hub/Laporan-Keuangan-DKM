@@ -8,6 +8,8 @@ import {
   onAuthStateChanged,
   GoogleAuthProvider,
   signInWithPopup,
+  deleteUser,
+  reauthenticateWithPopup,
   User,
 } from 'firebase/auth';
 import {
@@ -466,6 +468,157 @@ export const switchAndLinkAccountUid = async (targetUid: string, emailOverride?:
   };
   setStoredCurrentLocalUser(userObj);
   return userObj;
+};
+
+// Delete a mosque account and/or its Cloud Firestore data (settings, transactions, registry, Firebase Auth)
+export const deleteCloudMosqueAccount = async (
+  targetUid: string,
+  options?: {
+    email?: string;
+    deleteCloudData?: boolean;
+    deleteAccountRegistry?: boolean;
+    deleteFirebaseAuth?: boolean;
+  }
+): Promise<{ success: boolean; deletedCurrentSession: boolean; warning?: string; error?: string }> => {
+  const deleteCloudData = options?.deleteCloudData !== false;
+  const deleteAccountRegistry = options?.deleteAccountRegistry !== false;
+  const deleteFirebaseAuth = Boolean(options?.deleteFirebaseAuth);
+  const cleanEmail = (options?.email || '').trim().toLowerCase();
+
+  let warning: string | undefined;
+
+  try {
+    // 1. Delete Cloud Firestore data under users/{targetUid}
+    if (deleteCloudData && targetUid) {
+      // 1a. Delete all transactions in batches of 400
+      try {
+        const trxColl = collection(db, 'users', targetUid, 'transactions');
+        const trxSnap = await getDocs(trxColl);
+        const docs = trxSnap.docs;
+        for (let i = 0; i < docs.length; i += 400) {
+          const chunk = docs.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
+      } catch (e) {
+        handleFirestoreError(e, OperationType.DELETE, `users/${targetUid}/transactions`);
+      }
+
+      // 1b. Delete all settings docs
+      try {
+        const settingsColl = collection(db, 'users', targetUid, 'settings');
+        const settingsSnap = await getDocs(settingsColl);
+        for (const d of settingsSnap.docs) {
+          await deleteDoc(d.ref);
+        }
+      } catch (e) {
+        handleFirestoreError(e, OperationType.DELETE, `users/${targetUid}/settings`);
+      }
+
+      // 1c. Delete parent users/{targetUid} doc
+      try {
+        await deleteDoc(doc(db, 'users', targetUid));
+      } catch (e) {
+        handleFirestoreError(e, OperationType.DELETE, `users/${targetUid}`);
+      }
+    }
+
+    // 2. Delete dkm_accounts/{email} registry if requested & linked to targetUid
+    if (deleteAccountRegistry && cleanEmail && !cleanEmail.endsWith('@cloud.dkm')) {
+      try {
+        const accRef = doc(db, 'dkm_accounts', cleanEmail);
+        const accSnap = await getDoc(accRef);
+        if (accSnap.exists()) {
+          const accData = accSnap.data();
+          if (
+            deleteFirebaseAuth ||
+            accData.uid === targetUid ||
+            accData.googleUid === targetUid
+          ) {
+            await deleteDoc(accRef);
+          }
+        }
+      } catch (e) {
+        handleFirestoreError(e, OperationType.DELETE, `dkm_accounts/${cleanEmail}`);
+      }
+    }
+
+    // 3. Remove from local cached users list
+    try {
+      const localUsers = getStoredLocalUsers();
+      const filtered = localUsers.filter(
+        (u) =>
+          u.uid !== targetUid &&
+          (!cleanEmail || u.email.toLowerCase() !== cleanEmail)
+      );
+      localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(filtered));
+    } catch {
+      // ignore
+    }
+
+    // 4. Delete Firebase Auth user if deleting active session
+    const currentLocal = getStoredCurrentLocalUser();
+    const isDeletingCurrent =
+      (currentLocal?.uid && currentLocal.uid === targetUid) ||
+      (auth.currentUser?.uid && auth.currentUser.uid === targetUid) ||
+      deleteFirebaseAuth;
+
+    if (deleteFirebaseAuth && auth.currentUser) {
+      try {
+        await deleteUser(auth.currentUser);
+      } catch (err: any) {
+        if (err?.code === 'auth/requires-recent-login') {
+          try {
+            const isGoogle = auth.currentUser.providerData?.some(
+              (p) => p.providerId === 'google.com'
+            );
+            if (isGoogle) {
+              await reauthenticateWithPopup(auth.currentUser, new GoogleAuthProvider());
+              await deleteUser(auth.currentUser);
+            } else {
+              warning =
+                'Data Cloud & registrasi akun berhasil dihapus, namun akun Google/Firebase Auth perlu login ulang terbaru jika ingin dihapus permanen dari autentikasi Google.';
+            }
+          } catch {
+            warning =
+              'Data Cloud & registrasi akun berhasil dihapus, namun penghapusan sesi Firebase Auth dibatalkan karena perlu verifikasi ulang.';
+          }
+        } else {
+          console.warn('deleteUser notice:', err);
+        }
+      }
+    }
+
+    // 5. Clear active session if current account was deleted
+    if (isDeletingCurrent) {
+      try {
+        if (localStorage.getItem(MOSQUE_CLOUD_ID_KEY) === targetUid) {
+          localStorage.removeItem(MOSQUE_CLOUD_ID_KEY);
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        await signOut(auth);
+      } catch {
+        // ignore
+      }
+      setStoredCurrentLocalUser(null);
+    }
+
+    return {
+      success: true,
+      deletedCurrentSession: Boolean(isDeletingCurrent),
+      warning,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      deletedCurrentSession: false,
+      error: err?.message || 'Gagal menghapus akun dan data Cloud.',
+    };
+  }
 };
 
 // Register Account with Email & Password across all devices
