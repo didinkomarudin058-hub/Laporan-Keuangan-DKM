@@ -22,6 +22,7 @@ import {
   initialBusinessRecords,
   initialLandTenants,
 } from './data/initialData';
+import { Database, Loader2, RefreshCw, X } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
   auth,
@@ -32,6 +33,9 @@ import {
   deleteTransactionFromFirestore,
   bulkSaveTransactionsToFirestore,
   getOrCreateMosquePublicId,
+  scanRecoverableMosqueAccounts,
+  switchAndLinkAccountUid,
+  RecoverableMosqueAccount,
 } from './lib/firebase';
 
 export default function App() {
@@ -473,6 +477,12 @@ export default function App() {
   // Toast Banner for Back Button / System Notifications
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const lastBackPressTimeRef = useRef<number>(0);
+
+  // Cloud Mosque Data Recovery Banner State (if demo profile is showing while real mosque data exists in Cloud)
+  const [recoverableBannerAccount, setRecoverableBannerAccount] =
+    useState<RecoverableMosqueAccount | null>(null);
+  const [isRestoringBanner, setIsRestoringBanner] = useState(false);
+  const [dismissedRecoveryBanner, setDismissedRecoveryBanner] = useState(false);
 
   // PWA Install State
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
@@ -1340,6 +1350,85 @@ export default function App() {
     }
   }, [currentUser?.uid]);
 
+  // Scan Cloud for real (non-demo) mosque data whenever the app is showing the default demo profile
+  useEffect(() => {
+    if (isPublicMode || dkmParam) return;
+    const isDemoProfileActive = /Al-Barokah/i.test(mosqueProfile?.namaMasjid || '');
+    if (!isDemoProfileActive) {
+      setRecoverableBannerAccount(null);
+      return;
+    }
+
+    let cancelled = false;
+    const checkRecovery = async () => {
+      try {
+        const found = await scanRecoverableMosqueAccounts();
+        if (cancelled) return;
+        const realCandidates = found.filter(
+          (acc) => !acc.isDemoOnly && acc.uid !== currentUser?.uid
+        );
+        if (realCandidates.length === 0) {
+          setRecoverableBannerAccount(null);
+          return;
+        }
+        const preferred =
+          realCandidates.find((acc) => /Ma'?mur/i.test(acc.namaMasjid)) || realCandidates[0];
+
+        // If user is signed in with the exact same email AND currently only has demo transactions, auto-restore
+        const hasOnlyDemoTrx = transactions.every((t) =>
+          initialTransactions.some((d) => d.id === t.id)
+        );
+        if (
+          currentUser?.email &&
+          preferred.email &&
+          currentUser.email.toLowerCase() === preferred.email.toLowerCase() &&
+          hasOnlyDemoTrx
+        ) {
+          await switchAndLinkAccountUid(preferred.uid, currentUser.email);
+          if (!cancelled) {
+            setRecoverableBannerAccount(null);
+            setToastMessage(
+              `Data "${preferred.namaMasjid}" berhasil dipulihkan otomatis dari Cloud!`
+            );
+            setTimeout(() => setToastMessage(null), 4000);
+          }
+          return;
+        }
+
+        setRecoverableBannerAccount(preferred);
+      } catch {
+        // ignore background scan error
+      }
+    };
+
+    checkRecovery();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.uid, currentUser?.email, mosqueProfile?.namaMasjid, isPublicMode, dkmParam]);
+
+  const handleOneClickRestoreBanner = async () => {
+    if (!recoverableBannerAccount) return;
+    setIsRestoringBanner(true);
+    try {
+      await switchAndLinkAccountUid(
+        recoverableBannerAccount.uid,
+        currentUser?.email || recoverableBannerAccount.email
+      );
+      setToastMessage(
+        `Data "${recoverableBannerAccount.namaMasjid}" (${recoverableBannerAccount.totalTrxCount} transaksi) berhasil dipulihkan!`
+      );
+      setRecoverableBannerAccount(null);
+      setTimeout(() => setToastMessage(null), 4000);
+    } catch (e) {
+      console.error(e);
+      setToastMessage('Gagal memulihkan data Cloud. Coba lewat menu Pengaturan > Akun.');
+      setTimeout(() => setToastMessage(null), 4000);
+    } finally {
+      setIsRestoringBanner(false);
+    }
+  };
+
   // Determine if the current session is in Read-Only Mode (e.g. accessed via public transparency link or without login)
   const isSharedOrPublicVisitor = Boolean(
     isPublicMode ||
@@ -1392,6 +1481,63 @@ export default function App() {
           />
         ) : (
           <>
+            {recoverableBannerAccount &&
+              !dismissedRecoveryBanner &&
+              /Al-Barokah/i.test(mosqueProfile?.namaMasjid || '') && (
+                <div className="mb-5 bg-amber-50 border border-amber-300 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0">
+                      <Database className="w-4 h-4" />
+                    </div>
+                    <div className="space-y-0.5">
+                      <h3 className="text-xs sm:text-sm font-extrabold text-slate-900">
+                        Data Masjid Asli Ditemukan di Cloud: {recoverableBannerAccount.namaMasjid}
+                      </h3>
+                      <p className="text-[11px] sm:text-xs text-slate-600">
+                        Tersedia {recoverableBannerAccount.totalTrxCount} transaksi
+                        {recoverableBannerAccount.tenantCount > 0
+                          ? ` & ${recoverableBannerAccount.tenantCount} data sewa`
+                          : ''}
+                        {recoverableBannerAccount.email
+                          ? ` (${recoverableBannerAccount.email})`
+                          : ''}
+                        . Klik pulihkan untuk mengembalikan data masjid Anda.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                    <button
+                      type="button"
+                      onClick={() => handleNavigateToSettings('account')}
+                      className="px-3 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs rounded-lg transition cursor-pointer"
+                    >
+                      Pilih Akun
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOneClickRestoreBanner}
+                      disabled={isRestoringBanner}
+                      className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-lg transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {isRestoringBanner ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isRestoringBanner ? 'Memulihkan...' : 'Pulihkan Sekarang'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDismissedRecoveryBanner(true)}
+                      className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg transition cursor-pointer"
+                      aria-label="Tutup pemberitahuan pemulihan"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
             {activeTab === 'dashboard' && (
               <DashboardOverview
                 transactions={transactions}

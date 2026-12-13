@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   User as UserIcon,
   Mail,
@@ -17,6 +17,8 @@ import {
   ShieldCheck,
   Smartphone,
   Laptop,
+  Search,
+  Database,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -26,6 +28,9 @@ import {
   logoutUser,
   sendPasswordReset,
   resetOrUpdateAccountPassword,
+  scanRecoverableMosqueAccounts,
+  switchAndLinkAccountUid,
+  RecoverableMosqueAccount,
 } from '../lib/firebase';
 
 interface AuthAccountTabProps {
@@ -52,6 +57,42 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const [isSyncChecking, setIsSyncChecking] = useState(false);
+  const [isScanningCloud, setIsScanningCloud] = useState(false);
+  const [recoveredAccounts, setRecoveredAccounts] = useState<RecoverableMosqueAccount[] | null>(null);
+
+  const handleScanCloudAccounts = async () => {
+    setIsScanningCloud(true);
+    setErrorMsg(null);
+    try {
+      const found = await scanRecoverableMosqueAccounts();
+      setRecoveredAccounts(found);
+    } catch (err: any) {
+      setErrorMsg('Gagal memindai data Cloud: ' + (err?.message || err));
+    } finally {
+      setIsScanningCloud(false);
+    }
+  };
+
+  useEffect(() => {
+    handleScanCloudAccounts();
+  }, [currentUser?.uid]);
+
+  const handleRestoreAccount = async (acc: RecoverableMosqueAccount) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setIsLoading(true);
+    try {
+      await switchAndLinkAccountUid(acc.uid, currentUser?.email || acc.email);
+      setSuccessMsg(
+        `Data "${acc.namaMasjid}" (${acc.totalTrxCount} transaksi) berhasil dipulihkan dan dihubungkan ke akun ini!`
+      );
+      await handleScanCloudAccounts();
+    } catch (err: any) {
+      setErrorMsg('Gagal memulihkan data: ' + (err?.message || err));
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   const resetForm = () => {
     setEmail('');
@@ -590,6 +631,100 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
           </form>
         </div>
       )}
+
+      {/* Cloud Data Recovery Scanner */}
+      <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 sm:p-5 space-y-3 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-amber-600 text-white flex items-center justify-center shrink-0">
+              <Database className="w-4 h-4" />
+            </div>
+            <div>
+              <h4 className="text-xs font-bold text-slate-900">
+                Pemulihan Data Masjid di Cloud
+              </h4>
+              <p className="text-[11px] text-slate-600">
+                Jika nama masjid atau transaksi sebelumnya tidak tampil setelah pindah perangkat, pindai &amp; pulihkan data masjid Anda di bawah ini.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleScanCloudAccounts}
+            disabled={isScanningCloud}
+            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-lg transition flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50 self-end sm:self-auto"
+          >
+            {isScanningCloud ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Search className="w-3.5 h-3.5" />
+            )}
+            <span>{isScanningCloud ? 'Memindai Cloud...' : 'Cari Data Masjid'}</span>
+          </button>
+        </div>
+
+        {recoveredAccounts && recoveredAccounts.length > 0 && (
+          <div className="space-y-2 pt-2 border-t border-amber-200/80">
+            {recoveredAccounts.map((acc) => {
+              const isActive = currentUser?.uid === acc.uid;
+              return (
+                <div
+                  key={acc.uid}
+                  className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                    isActive
+                      ? 'bg-emerald-50 border-emerald-300'
+                      : !acc.isDemoOnly
+                      ? 'bg-white border-amber-300 shadow-xs'
+                      : 'bg-white/70 border-slate-200'
+                  }`}
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-extrabold text-slate-900">
+                        {acc.namaMasjid}
+                      </span>
+                      {!acc.isDemoOnly && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          Data Asli
+                        </span>
+                      )}
+                      {isActive && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">
+                          Aktif Saat Ini
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-600">
+                      {acc.totalTrxCount} transaksi ({acc.nonDemoTrxCount} transaksi asli) • {acc.tenantCount} data sewa
+                      {acc.email ? ` • Akun: ${acc.email}` : ''}
+                    </p>
+                    <p className="text-[10px] font-mono text-slate-400 truncate">
+                      UID: {acc.uid}
+                    </p>
+                  </div>
+
+                  {!isActive && (
+                    <button
+                      type="button"
+                      onClick={() => handleRestoreAccount(acc)}
+                      disabled={isLoading}
+                      className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-lg transition shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      Pulihkan Data Ini
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {recoveredAccounts && recoveredAccounts.length === 0 && !isScanningCloud && (
+          <p className="text-[11px] text-slate-500 italic pt-1">
+            Belum ada data masjid lain yang terdeteksi di Cloud. Pastikan Anda masuk dengan email atau akun Google yang sama saat data dibuat.
+          </p>
+        )}
+      </div>
     </div>
   );
 };

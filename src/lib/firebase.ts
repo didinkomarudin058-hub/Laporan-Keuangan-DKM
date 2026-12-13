@@ -18,12 +18,19 @@ import {
   getDocFromServer,
   getDocs,
   collection,
+  collectionGroup,
   onSnapshot,
   deleteDoc,
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { MosqueProfile, Transaction, MosqueBusinessUnit, BusinessRecord, LandTenant } from '../types';
+import {
+  initialTransactions,
+  initialLandTenants,
+  initialBusinessUnits,
+  initialBusinessRecords,
+} from '../data/initialData';
 
 // Initialize Firebase
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
@@ -143,55 +150,322 @@ export const generateDeterministicUid = (email: string): string => {
   return `dkm_user_${sanitized}`;
 };
 
-// Helper: check if a user UID already has stored settings/transactions in Firestore
-const checkUidHasCloudData = async (uid: string): Promise<boolean> => {
+const DEMO_TRX_IDS = new Set(initialTransactions.map((t) => t.id));
+const DEMO_TENANT_IDS = new Set(initialLandTenants.map((t) => t.id));
+const DEMO_UNIT_IDS = new Set(initialBusinessUnits.map((u) => u.id));
+const DEMO_RECORD_IDS = new Set(initialBusinessRecords.map((r) => r.id));
+
+interface UidCloudScore {
+  uid: string;
+  score: number;
+  hasSettings: boolean;
+  hasCustomProfile: boolean;
+  namaMasjid: string;
+  alamat: string;
+  totalTrxCount: number;
+  nonDemoTrxCount: number;
+  tenantCount: number;
+  nonDemoTenantCount: number;
+  nonDemoBusinessCount: number;
+  updatedAt?: string;
+}
+
+// Score how much real (non-demo) mosque data exists under a Firestore user UID
+const scoreUidCloudData = async (uid: string): Promise<UidCloudScore> => {
+  let score = 0;
+  let hasSettings = false;
+  let hasCustomProfile = false;
+  let namaMasjid = '';
+  let alamat = '';
+  let totalTrxCount = 0;
+  let nonDemoTrxCount = 0;
+  let tenantCount = 0;
+  let nonDemoTenantCount = 0;
+  let nonDemoBusinessCount = 0;
+  let updatedAt: string | undefined;
+
   try {
     const settingsSnap = await getDoc(doc(db, 'users', uid, 'settings', 'config'));
-    if (settingsSnap.exists()) return true;
+    if (settingsSnap.exists()) {
+      hasSettings = true;
+      score += 1;
+      const data = settingsSnap.data();
+      updatedAt = data.updatedAt;
+      const profile = data.mosqueProfile as MosqueProfile | undefined;
+      if (profile?.namaMasjid) {
+        namaMasjid = profile.namaMasjid.trim();
+        alamat = [profile.alamat, profile.kota].filter(Boolean).join(', ');
+        if (namaMasjid && !/Al-Barokah/i.test(namaMasjid)) {
+          hasCustomProfile = true;
+          score += 10000;
+        }
+      }
+      if (Array.isArray(data.landTenants)) {
+        tenantCount = data.landTenants.length;
+        const customTenants = data.landTenants.filter((t: any) => !DEMO_TENANT_IDS.has(t.id));
+        nonDemoTenantCount = customTenants.length;
+        score += nonDemoTenantCount * 50;
+      }
+      if (Array.isArray(data.businessUnits)) {
+        const customUnits = data.businessUnits.filter((u: any) => !DEMO_UNIT_IDS.has(u.id));
+        nonDemoBusinessCount += customUnits.length;
+        score += customUnits.length * 50;
+      }
+      if (Array.isArray(data.businessRecords)) {
+        const customRecords = data.businessRecords.filter((r: any) => !DEMO_RECORD_IDS.has(r.id));
+        nonDemoBusinessCount += customRecords.length;
+        score += customRecords.length * 50;
+      }
+    }
+
     const trxSnap = await getDocs(collection(db, 'users', uid, 'transactions'));
-    return !trxSnap.empty;
+    totalTrxCount = trxSnap.size;
+    trxSnap.forEach((d) => {
+      if (!DEMO_TRX_IDS.has(d.id)) {
+        nonDemoTrxCount++;
+      }
+    });
+    score += nonDemoTrxCount * 100 + totalTrxCount;
   } catch {
-    return false;
+    // ignore read error
   }
+
+  return {
+    uid,
+    score,
+    hasSettings,
+    hasCustomProfile,
+    namaMasjid,
+    alamat,
+    totalTrxCount,
+    nonDemoTrxCount,
+    tenantCount,
+    nonDemoTenantCount,
+    nonDemoBusinessCount,
+    updatedAt,
+  };
 };
 
-// Helper: resolve canonical UID for an email across devices (Google & Email share the same UID)
+// Helper: check if a user UID already has stored settings/transactions in Firestore
+const checkUidHasCloudData = async (uid: string): Promise<boolean> => {
+  const res = await scoreUidCloudData(uid);
+  return res.hasSettings || res.totalTrxCount > 0;
+};
+
+// Helper: resolve canonical UID for an email across devices (always prefers real non-demo mosque data)
 export const resolveCanonicalUidForEmail = async (
   cleanEmail: string,
   candidateUid?: string
 ): Promise<{ uid: string; accData: any | null }> => {
   const defaultUid = generateDeterministicUid(cleanEmail);
   const accRef = doc(db, 'dkm_accounts', cleanEmail);
-  const accSnap = await getDoc(accRef);
+  let accData: any | null = null;
+  try {
+    const accSnap = await getDoc(accRef);
+    accData = accSnap.exists() ? accSnap.data() : null;
+  } catch {
+    accData = null;
+  }
 
-  if (accSnap.exists()) {
-    const accData = accSnap.data();
-    const storedUid = accData.uid;
-    if (storedUid) {
-      // Verify if storedUid has data; if not and candidateUid/defaultUid does, prefer the one with data
-      if (candidateUid && candidateUid !== storedUid) {
-        const storedHasData = await checkUidHasCloudData(storedUid);
-        if (!storedHasData) {
-          const candidateHasData = await checkUidHasCloudData(candidateUid);
-          if (candidateHasData) {
-            return { uid: candidateUid, accData };
-          }
+  const candidateSet = new Set<string>();
+  if (accData?.uid) candidateSet.add(accData.uid);
+  if (accData?.googleUid) candidateSet.add(accData.googleUid);
+  if (candidateUid) candidateSet.add(candidateUid);
+  candidateSet.add(defaultUid);
+
+  const candidates = Array.from(candidateSet).filter(Boolean);
+  const scores = await Promise.all(candidates.map((u) => scoreUidCloudData(u)));
+  scores.sort((a, b) => b.score - a.score);
+
+  const best = scores[0];
+  let chosenUid = accData?.uid || candidateUid || defaultUid;
+
+  if (best && best.score > 0) {
+    // Prefer the candidate with the highest real data score
+    const storedScore = scores.find((s) => s.uid === accData?.uid);
+    if (!accData?.uid || !storedScore || best.score > storedScore.score) {
+      chosenUid = best.uid;
+      // Heal dkm_accounts if it was pointing to an empty/demo UID while real data sits on another UID
+      if (accData && accData.uid !== chosenUid && (best.hasCustomProfile || best.nonDemoTrxCount > 0 || best.nonDemoTenantCount > 0 || best.nonDemoBusinessCount > 0)) {
+        try {
+          await setDoc(
+            accRef,
+            { uid: chosenUid, recoveredUidAt: new Date().toISOString() },
+            { merge: true }
+          );
+        } catch {
+          // ignore
         }
       }
-      return { uid: storedUid, accData };
+    } else {
+      chosenUid = accData.uid;
     }
   }
 
-  // No dkm_accounts entry yet: prefer whichever UID already has data in Firestore
-  if (candidateUid && candidateUid !== defaultUid) {
-    const defaultHasData = await checkUidHasCloudData(defaultUid);
-    if (defaultHasData) {
-      return { uid: defaultUid, accData: null };
+  return { uid: chosenUid, accData };
+};
+
+export interface RecoverableMosqueAccount {
+  uid: string;
+  namaMasjid: string;
+  alamat: string;
+  email?: string;
+  totalTrxCount: number;
+  nonDemoTrxCount: number;
+  tenantCount: number;
+  isDemoOnly: boolean;
+  score: number;
+}
+
+// Scan all reachable Firestore paths & accounts to find any missing mosque data (e.g. Masjid Al-Ma'mur)
+export const scanRecoverableMosqueAccounts = async (): Promise<RecoverableMosqueAccount[]> => {
+  const uidToEmail = new Map<string, string>();
+  const candidateUids = new Set<string>();
+
+  if (auth.currentUser?.uid) {
+    candidateUids.add(auth.currentUser.uid);
+    if (auth.currentUser.email) {
+      uidToEmail.set(auth.currentUser.uid, auth.currentUser.email.toLowerCase());
     }
-    return { uid: candidateUid, accData: null };
   }
 
-  return { uid: candidateUid || defaultUid, accData: null };
+  const storedCurrent = getStoredCurrentLocalUser();
+  if (storedCurrent?.uid) {
+    candidateUids.add(storedCurrent.uid);
+    if (storedCurrent.email) {
+      uidToEmail.set(storedCurrent.uid, storedCurrent.email.toLowerCase());
+    }
+  }
+
+  getStoredLocalUsers().forEach((u) => {
+    if (u.uid) {
+      candidateUids.add(u.uid);
+      if (u.email && !uidToEmail.has(u.uid)) {
+        uidToEmail.set(u.uid, u.email.toLowerCase());
+      }
+    }
+    if (u.email) {
+      const dUid = generateDeterministicUid(u.email);
+      candidateUids.add(dUid);
+      if (!uidToEmail.has(dUid)) uidToEmail.set(dUid, u.email.toLowerCase());
+    }
+  });
+
+  const publicId = getOrCreateMosquePublicId();
+  if (publicId) {
+    candidateUids.add(publicId);
+  }
+  candidateUids.add('dkm_masjid_utama');
+
+  // 1. Scan all registered accounts in dkm_accounts
+  try {
+    const accSnap = await getDocs(collection(db, 'dkm_accounts'));
+    accSnap.forEach((docSnap) => {
+      const data = docSnap.data();
+      const email = (data.email || docSnap.id || '').toLowerCase();
+      if (data.uid) {
+        candidateUids.add(data.uid);
+        if (email && !uidToEmail.has(data.uid)) uidToEmail.set(data.uid, email);
+      }
+      if (data.googleUid) {
+        candidateUids.add(data.googleUid);
+        if (email && !uidToEmail.has(data.googleUid)) uidToEmail.set(data.googleUid, email);
+      }
+      if (email) {
+        const dUid = generateDeterministicUid(email);
+        candidateUids.add(dUid);
+        if (!uidToEmail.has(dUid)) uidToEmail.set(dUid, email);
+      }
+    });
+  } catch (e) {
+    console.warn('Scan dkm_accounts notice:', e);
+  }
+
+  // 2. Scan top-level users collection if docs exist
+  try {
+    const usersSnap = await getDocs(collection(db, 'users'));
+    usersSnap.forEach((docSnap) => {
+      candidateUids.add(docSnap.id);
+    });
+  } catch {
+    // ignore
+  }
+
+  // 3. Scan collectionGroup('settings') so orphaned/unlinked mosque configs are also found
+  try {
+    const settingsGroupSnap = await getDocs(collectionGroup(db, 'settings'));
+    settingsGroupSnap.forEach((docSnap) => {
+      const parentUserDoc = docSnap.ref.parent.parent;
+      if (parentUserDoc?.id) {
+        candidateUids.add(parentUserDoc.id);
+      }
+    });
+  } catch {
+    // ignore if rules/index not ready
+  }
+
+  const allUids = Array.from(candidateUids).filter(Boolean);
+  const scored = await Promise.all(allUids.map((u) => scoreUidCloudData(u)));
+
+  const results: RecoverableMosqueAccount[] = scored
+    .filter((s) => s.hasSettings || s.totalTrxCount > 0)
+    .map((s) => ({
+      uid: s.uid,
+      namaMasjid: s.namaMasjid || 'Profil Masjid Belum Dinamai',
+      alamat: s.alamat || '',
+      email: uidToEmail.get(s.uid),
+      totalTrxCount: s.totalTrxCount,
+      nonDemoTrxCount: s.nonDemoTrxCount,
+      tenantCount: s.tenantCount,
+      isDemoOnly:
+        !s.hasCustomProfile &&
+        s.nonDemoTrxCount === 0 &&
+        s.nonDemoTenantCount === 0 &&
+        s.nonDemoBusinessCount === 0,
+      score: s.score,
+    }))
+    .sort((a, b) => b.score - a.score);
+
+  return results;
+};
+
+// Switch active session to a recovered UID and bind the user's email in dkm_accounts to it
+export const switchAndLinkAccountUid = async (targetUid: string, emailOverride?: string) => {
+  const current = getStoredCurrentLocalUser();
+  const cleanEmail = (
+    emailOverride ||
+    current?.email ||
+    auth.currentUser?.email ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+
+  if (cleanEmail) {
+    try {
+      const accRef = doc(db, 'dkm_accounts', cleanEmail);
+      await setDoc(
+        accRef,
+        {
+          uid: targetUid,
+          email: cleanEmail,
+          updatedAt: new Date().toISOString(),
+          recoveredUidAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+    } catch (e) {
+      console.warn('Linking recovered UID to dkm_accounts notice:', e);
+    }
+  }
+
+  const userObj = {
+    uid: targetUid,
+    email: cleanEmail || `${targetUid}@cloud.dkm`,
+    displayName: cleanEmail ? cleanEmail.split('@')[0] : 'Pengurus DKM',
+  };
+  setStoredCurrentLocalUser(userObj);
+  return userObj;
 };
 
 // Register Account with Email & Password across all devices
@@ -701,7 +975,7 @@ export const subscribeAuth = (callback: (user: any | null) => void) => {
     }
   };
 
-  const unsubscribeFb = onAuthStateChanged(auth, (fbUser) => {
+  const unsubscribeFb = onAuthStateChanged(auth, async (fbUser) => {
     const storedUser = getStoredCurrentLocalUser();
     if (fbUser && fbUser.email) {
       const cleanEmail = fbUser.email.toLowerCase();
@@ -710,16 +984,26 @@ export const subscribeAuth = (callback: (user: any | null) => void) => {
         callback(storedUser);
         return;
       }
-      const initialUid =
-        storedUser && storedUser.email?.toLowerCase() === cleanEmail ? storedUser.uid : fbUser.uid;
-      const userObj = {
-        uid: initialUid,
-        email: cleanEmail,
-        displayName: fbUser.displayName || cleanEmail.split('@')[0],
-      };
-      localStorage.setItem(CURRENT_LOCAL_USER_KEY, JSON.stringify(userObj));
-      callback(userObj);
-      syncCanonicalUser(cleanEmail, fbUser.uid, fbUser.displayName);
+      if (storedUser && storedUser.email?.toLowerCase() === cleanEmail && storedUser.uid) {
+        callback(storedUser);
+        syncCanonicalUser(cleanEmail, storedUser.uid, fbUser.displayName);
+      } else {
+        // Resolve canonical UID BEFORE first callback so a new device never subscribes/seeds onto a wrong UID
+        let resolvedUid = fbUser.uid;
+        try {
+          const res = await resolveCanonicalUidForEmail(cleanEmail, fbUser.uid);
+          resolvedUid = res.uid;
+        } catch {
+          resolvedUid = fbUser.uid;
+        }
+        const userObj = {
+          uid: resolvedUid,
+          email: cleanEmail,
+          displayName: fbUser.displayName || cleanEmail.split('@')[0],
+        };
+        localStorage.setItem(CURRENT_LOCAL_USER_KEY, JSON.stringify(userObj));
+        callback(userObj);
+      }
     } else {
       callback(storedUser);
       if (storedUser?.email) {
@@ -941,7 +1225,8 @@ export const saveSettingsToFirestore = async (
   const path = `users/${userId}/settings/config`;
   try {
     const settingsRef = doc(db, 'users', userId, 'settings', 'config');
-    await setDoc(settingsRef, settings, { merge: true });
+    await setDoc(settingsRef, { ...settings, updatedAt: new Date().toISOString() }, { merge: true });
+    await setDoc(doc(db, 'users', userId), { updatedAt: new Date().toISOString() }, { merge: true });
   } catch (e) {
     handleFirestoreError(e, OperationType.WRITE, path);
   }

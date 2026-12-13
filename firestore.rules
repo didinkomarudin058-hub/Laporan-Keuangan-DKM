@@ -6,6 +6,11 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
+    // Izinkan pencarian collectionGroup('settings') untuk pemulihan data masjid yang terpisah UID
+    match /{path=**}/settings/{docId} {
+      allow read: if true;
+    }
+
     // Data Kas Masjid, Profil DKM, Transaksi, Unit Usaha & Sewa
     match /users/{userId} {
       allow read, write: if true;
