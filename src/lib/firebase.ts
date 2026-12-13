@@ -15,6 +15,8 @@ import {
   doc,
   setDoc,
   getDoc,
+  getDocFromServer,
+  getDocs,
   collection,
   onSnapshot,
   deleteDoc,
@@ -33,6 +35,20 @@ export const db = getFirestore(
   app,
   firebaseConfig.firestoreDatabaseId || '(default)'
 );
+
+// Startup connection check to Firestore
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration (client is offline).');
+    }
+  }
+}
+if (typeof window !== 'undefined') {
+  testConnection();
+}
 
 // Map Firebase auth errors to user-friendly Indonesian messages
 export const getAuthErrorMessage = (errorCode: string): string => {
@@ -91,6 +107,17 @@ export const getStoredLocalUsers = (): LocalUserAccount[] => {
   }
 };
 
+const upsertLocalUserCache = (record: LocalUserAccount) => {
+  const localUsers = getStoredLocalUsers();
+  const idx = localUsers.findIndex((u) => u.email.toLowerCase() === record.email.toLowerCase());
+  if (idx >= 0) {
+    localUsers[idx] = { ...localUsers[idx], ...record };
+  } else {
+    localUsers.push(record);
+  }
+  localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(localUsers));
+};
+
 export const getStoredCurrentLocalUser = (): any | null => {
   try {
     const saved = localStorage.getItem(CURRENT_LOCAL_USER_KEY);
@@ -116,18 +143,116 @@ export const generateDeterministicUid = (email: string): string => {
   return `dkm_user_${sanitized}`;
 };
 
+// Helper: check if a user UID already has stored settings/transactions in Firestore
+const checkUidHasCloudData = async (uid: string): Promise<boolean> => {
+  try {
+    const settingsSnap = await getDoc(doc(db, 'users', uid, 'settings', 'config'));
+    if (settingsSnap.exists()) return true;
+    const trxSnap = await getDocs(collection(db, 'users', uid, 'transactions'));
+    return !trxSnap.empty;
+  } catch {
+    return false;
+  }
+};
+
+// Helper: resolve canonical UID for an email across devices (Google & Email share the same UID)
+export const resolveCanonicalUidForEmail = async (
+  cleanEmail: string,
+  candidateUid?: string
+): Promise<{ uid: string; accData: any | null }> => {
+  const defaultUid = generateDeterministicUid(cleanEmail);
+  const accRef = doc(db, 'dkm_accounts', cleanEmail);
+  const accSnap = await getDoc(accRef);
+
+  if (accSnap.exists()) {
+    const accData = accSnap.data();
+    const storedUid = accData.uid;
+    if (storedUid) {
+      // Verify if storedUid has data; if not and candidateUid/defaultUid does, prefer the one with data
+      if (candidateUid && candidateUid !== storedUid) {
+        const storedHasData = await checkUidHasCloudData(storedUid);
+        if (!storedHasData) {
+          const candidateHasData = await checkUidHasCloudData(candidateUid);
+          if (candidateHasData) {
+            return { uid: candidateUid, accData };
+          }
+        }
+      }
+      return { uid: storedUid, accData };
+    }
+  }
+
+  // No dkm_accounts entry yet: prefer whichever UID already has data in Firestore
+  if (candidateUid && candidateUid !== defaultUid) {
+    const defaultHasData = await checkUidHasCloudData(defaultUid);
+    if (defaultHasData) {
+      return { uid: defaultUid, accData: null };
+    }
+    return { uid: candidateUid, accData: null };
+  }
+
+  return { uid: candidateUid || defaultUid, accData: null };
+};
+
 // Register Account with Email & Password across all devices
 export const registerWithEmail = async (email: string, pass: string) => {
   const cleanEmail = email.trim().toLowerCase();
-  const defaultUid = generateDeterministicUid(cleanEmail);
-  const localUsers = getStoredLocalUsers();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return {
+      user: null,
+      error: 'Format email tidak valid. Pastikan penulisan email sudah benar (contoh: dkm@gmail.com).',
+    };
+  }
+  if (!pass || pass.length < 6) {
+    return {
+      user: null,
+      error: 'Password terlalu lemah. Masukkan password minimal 6 karakter.',
+    };
+  }
 
+  // Sign out any previous Firebase Auth session from a different email
+  if (auth.currentUser && auth.currentUser.email?.toLowerCase() !== cleanEmail) {
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore
+    }
+  }
+
+  const defaultUid = generateDeterministicUid(cleanEmail);
   let finalUid = defaultUid;
 
-  // 1. Try Firebase Auth createUser if available
+  // 1. Check if account already exists in Firestore dkm_accounts
+  try {
+    const accRef = doc(db, 'dkm_accounts', cleanEmail);
+    const accSnap = await getDoc(accRef);
+    if (accSnap.exists()) {
+      const existingData = accSnap.data();
+      if (existingData.password || existingData.authProvider === 'google') {
+        return {
+          user: null,
+          error:
+            'Email ini sudah terdaftar di Cloud. Silakan masuk melalui tab "Masuk Akun" (atau gunakan Masuk Google jika sebelumnya daftar dengan Google).',
+        };
+      }
+      if (existingData.uid) {
+        finalUid = existingData.uid;
+      }
+    }
+  } catch (err) {
+    console.warn('Checking dkm_accounts before register:', err);
+    return {
+      user: null,
+      error: 'Gagal terhubung ke server Cloud. Periksa koneksi internet Anda lalu coba lagi.',
+    };
+  }
+
+  // 2. Try Firebase Auth createUser if enabled
   try {
     const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
-    finalUid = userCredential.user.uid;
+    if (finalUid === defaultUid && !(await checkUidHasCloudData(defaultUid))) {
+      finalUid = userCredential.user.uid;
+    }
   } catch (err: any) {
     console.warn('Firebase createUser notice:', err?.code || err);
     if (err.code === 'auth/invalid-email') {
@@ -144,57 +269,37 @@ export const registerWithEmail = async (email: string, pass: string) => {
     }
   }
 
-  // 2. Check if existing UID already stored in Firestore dkm_accounts
+  // 3. Save to Cloud Firestore dkm_accounts so ANY other device (HP/Laptop/Tablet) can log in
   try {
     const accRef = doc(db, 'dkm_accounts', cleanEmail);
-    const accSnap = await getDoc(accRef);
-    if (accSnap.exists()) {
-      const data = accSnap.data();
-      if (data.uid) {
-        finalUid = data.uid;
-      }
-    }
-
-    // 3. Save to Cloud Firestore dkm_accounts so ANY other device (HP/Laptop/Tablet) can log in with this email & password
     await setDoc(
       accRef,
       {
         uid: finalUid,
         email: cleanEmail,
         password: pass,
+        authProvider: 'email',
+        createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
-
-    // Initialize user profile doc in Firestore if needed
-    const userDocRef = doc(db, 'users', finalUid, 'settings', 'config');
-    await setDoc(
-      userDocRef,
-      {
-        accountEmail: cleanEmail,
-        updatedAt: new Date().toISOString(),
+        lastLoginAt: new Date().toISOString(),
       },
       { merge: true }
     );
   } catch (err) {
-    console.warn('Saving dkm_accounts to Firestore notice:', err);
+    console.warn('Saving dkm_accounts to Firestore error:', err);
+    return {
+      user: null,
+      error: 'Gagal menyimpan akun ke Cloud Firestore. Periksa koneksi internet Anda.',
+    };
   }
 
   // 4. Save to Local Cache
-  const newUser: LocalUserAccount = {
+  upsertLocalUserCache({
     uid: finalUid,
     email: cleanEmail,
     password: pass,
     createdAt: new Date().toISOString(),
-  };
-  const existingLocalIndex = localUsers.findIndex((u) => u.email.toLowerCase() === cleanEmail);
-  if (existingLocalIndex >= 0) {
-    localUsers[existingLocalIndex] = newUser;
-  } else {
-    localUsers.push(newUser);
-  }
-  localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(localUsers));
+  });
 
   const userObj = {
     uid: finalUid,
@@ -209,179 +314,213 @@ export const registerWithEmail = async (email: string, pass: string) => {
 // Login with Email & Password (works across multiple devices seamlessly)
 export const loginWithEmail = async (email: string, pass: string) => {
   const cleanEmail = email.trim().toLowerCase();
-  const defaultUid = generateDeterministicUid(cleanEmail);
-  let finalUid = defaultUid;
 
   if (!cleanEmail) {
     return { user: null, error: 'Silakan masukkan alamat email DKM.' };
   }
-
-  // 1. Try Firebase Auth signIn first
-  try {
-    const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, pass);
-    finalUid = userCredential.user.uid;
-    const loggedUser = {
-      uid: finalUid,
-      email: cleanEmail,
-      displayName: cleanEmail.split('@')[0],
-    };
-
-    // Sync to Firestore dkm_accounts
-    try {
-      const accRef = doc(db, 'dkm_accounts', cleanEmail);
-      await setDoc(
-        accRef,
-        {
-          uid: finalUid,
-          email: cleanEmail,
-          password: pass,
-          lastLoginAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
-    } catch (e) {
-      console.warn('Syncing login to dkm_accounts notice:', e);
-    }
-
-    setStoredCurrentLocalUser(loggedUser);
-    return { user: loggedUser, error: null };
-  } catch (err: any) {
-    console.warn('Firebase signInWithEmailAndPassword notice:', err?.code || err);
+  if (!pass) {
+    return { user: null, error: 'Silakan masukkan password akun DKM Anda.' };
   }
 
-  // 2. Check Firestore dkm_accounts for multi-device credentials
+  // Ensure any stale Firebase Auth session from a different email does not hijack state
+  if (auth.currentUser && auth.currentUser.email?.toLowerCase() !== cleanEmail) {
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore
+    }
+  }
+
+  const defaultUid = generateDeterministicUid(cleanEmail);
+
+  // 1. Check Firestore dkm_accounts FIRST to preserve canonical UID across devices
   try {
     const accRef = doc(db, 'dkm_accounts', cleanEmail);
-    const accSnap = await getDoc(accRef);
+    const { uid: resolvedUid, accData } = await resolveCanonicalUidForEmail(cleanEmail);
 
-    if (accSnap.exists()) {
-      const accData = accSnap.data();
-      const storedUid = accData.uid || defaultUid;
-
-      // Case A: Password matches or no password was set yet in cloud
-      if (!accData.password || accData.password === pass) {
-        // Update password in cloud if it was empty
-        if (!accData.password && pass) {
-          await setDoc(
-            accRef,
-            { password: pass, lastLoginAt: new Date().toISOString() },
-            { merge: true }
-          );
-        }
-
+    if (accData) {
+      // Case A: Password is stored in dkm_accounts and matches
+      if (accData.password && accData.password === pass) {
+        await setDoc(
+          accRef,
+          { uid: resolvedUid, lastLoginAt: new Date().toISOString() },
+          { merge: true }
+        );
         const userObj = {
-          uid: storedUid,
+          uid: resolvedUid,
           email: cleanEmail,
-          displayName: cleanEmail.split('@')[0],
+          displayName: accData.displayName || cleanEmail.split('@')[0],
         };
-
-        // Cache locally
-        const localUsers = getStoredLocalUsers();
-        const existingIdx = localUsers.findIndex((u) => u.email.toLowerCase() === cleanEmail);
-        const newRecord: LocalUserAccount = {
-          uid: storedUid,
+        upsertLocalUserCache({
+          uid: resolvedUid,
           email: cleanEmail,
           password: pass,
-          createdAt: new Date().toISOString(),
-        };
-        if (existingIdx >= 0) {
-          localUsers[existingIdx] = newRecord;
-        } else {
-          localUsers.push(newRecord);
-        }
-        localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(localUsers));
-
+          displayName: userObj.displayName,
+          createdAt: accData.createdAt || new Date().toISOString(),
+        });
         setStoredCurrentLocalUser(userObj);
         return { user: userObj, error: null };
-      } else {
-        // Password did not match the cloud record: check local cache or allow reset
-        const localUsers = getStoredLocalUsers();
-        const localUser = localUsers.find(
-          (u) => u.email.toLowerCase() === cleanEmail && u.password === pass
-        );
-        if (localUser) {
-          // Password matched local cache, sync it to cloud
-          await setDoc(
-            accRef,
-            { password: pass, lastLoginAt: new Date().toISOString() },
-            { merge: true }
-          );
-          const userObj = {
-            uid: storedUid,
-            email: cleanEmail,
-            displayName: cleanEmail.split('@')[0],
-          };
-          setStoredCurrentLocalUser(userObj);
-          return { user: userObj, error: null };
-        }
+      }
 
+      // Case B: Try Firebase Auth signIn (e.g. if password was reset via Firebase reset email)
+      try {
+        await signInWithEmailAndPassword(auth, cleanEmail, pass);
+        await setDoc(
+          accRef,
+          {
+            uid: resolvedUid,
+            email: cleanEmail,
+            password: pass,
+            lastLoginAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+        const userObj = {
+          uid: resolvedUid,
+          email: cleanEmail,
+          displayName: accData.displayName || cleanEmail.split('@')[0],
+        };
+        upsertLocalUserCache({
+          uid: resolvedUid,
+          email: cleanEmail,
+          password: pass,
+          displayName: userObj.displayName,
+          createdAt: accData.createdAt || new Date().toISOString(),
+        });
+        setStoredCurrentLocalUser(userObj);
+        return { user: userObj, error: null };
+      } catch {
+        // Ignore Firebase Auth error and handle below
+      }
+
+      // Case C: Account was registered via Google only (no email password yet)
+      if (!accData.password && accData.authProvider === 'google') {
         return {
           user: null,
           error:
-            'Password yang Anda masukkan salah. Gunakan tombol "Hubungkan Akun: ' +
-            cleanEmail +
-            '" atau tab "Lupa Password" untuk memperbarui password Anda.',
+            'Akun ini sebelumnya masuk menggunakan Google. Klik "Masuk Instan dengan Akun Google" atau buat password baru di tab "Lupa / Reset Password".',
         };
       }
-    } else {
-      // Account does not exist in dkm_accounts yet: auto-provision account for multi-device sync
+
+      // Case D: Legacy account in dkm_accounts with empty password
+      if (!accData.password) {
+        await setDoc(
+          accRef,
+          { uid: resolvedUid, password: pass, lastLoginAt: new Date().toISOString() },
+          { merge: true }
+        );
+        const userObj = {
+          uid: resolvedUid,
+          email: cleanEmail,
+          displayName: accData.displayName || cleanEmail.split('@')[0],
+        };
+        upsertLocalUserCache({
+          uid: resolvedUid,
+          email: cleanEmail,
+          password: pass,
+          displayName: userObj.displayName,
+          createdAt: accData.createdAt || new Date().toISOString(),
+        });
+        setStoredCurrentLocalUser(userObj);
+        return { user: userObj, error: null };
+      }
+
+      // Case E: Wrong password
+      return {
+        user: null,
+        error:
+          'Password yang Anda masukkan salah. Periksa kembali atau gunakan tab "Lupa / Reset Password" untuk menyetel password baru.',
+      };
+    }
+
+    // Account does not exist in dkm_accounts yet:
+    // Check if Firebase Auth has this user OR legacy users/{defaultUid} has data
+    try {
+      const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, pass);
+      const { uid: bestUid } = await resolveCanonicalUidForEmail(cleanEmail, userCredential.user.uid);
       await setDoc(
         accRef,
         {
-          uid: defaultUid,
+          uid: bestUid,
           email: cleanEmail,
           password: pass,
+          authProvider: 'email',
           createdAt: new Date().toISOString(),
           lastLoginAt: new Date().toISOString(),
         },
         { merge: true }
       );
-
       const userObj = {
-        uid: defaultUid,
+        uid: bestUid,
         email: cleanEmail,
         displayName: cleanEmail.split('@')[0],
       };
-
-      // Cache locally
-      const localUsers = getStoredLocalUsers();
-      localUsers.push({
-        uid: defaultUid,
+      upsertLocalUserCache({
+        uid: bestUid,
         email: cleanEmail,
         password: pass,
         createdAt: new Date().toISOString(),
       });
-      localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(localUsers));
+      setStoredCurrentLocalUser(userObj);
+      return { user: userObj, error: null };
+    } catch {
+      // Check if legacy data exists at users/{defaultUid}
+      const hasLegacyData = await checkUidHasCloudData(defaultUid);
+      if (hasLegacyData) {
+        await setDoc(
+          accRef,
+          {
+            uid: defaultUid,
+            email: cleanEmail,
+            password: pass,
+            authProvider: 'email',
+            createdAt: new Date().toISOString(),
+            lastLoginAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+        const userObj = {
+          uid: defaultUid,
+          email: cleanEmail,
+          displayName: cleanEmail.split('@')[0],
+        };
+        upsertLocalUserCache({
+          uid: defaultUid,
+          email: cleanEmail,
+          password: pass,
+          createdAt: new Date().toISOString(),
+        });
+        setStoredCurrentLocalUser(userObj);
+        return { user: userObj, error: null };
+      }
+    }
 
+    return {
+      user: null,
+      error: `Akun dengan email "${cleanEmail}" belum terdaftar di Cloud. Pastikan penulisan email sama dengan di perangkat lain, atau buat akun baru di tab "Buat Akun Baru".`,
+    };
+  } catch (firestoreErr) {
+    console.warn('Firestore dkm_accounts read error:', firestoreErr);
+    // Offline fallback ONLY if user already logged in locally on this device with matching password
+    const localUsers = getStoredLocalUsers();
+    const localUser = localUsers.find(
+      (u) => u.email.toLowerCase() === cleanEmail && u.password === pass
+    );
+    if (localUser) {
+      const userObj = {
+        uid: localUser.uid,
+        email: localUser.email,
+        displayName: localUser.displayName || cleanEmail.split('@')[0],
+      };
       setStoredCurrentLocalUser(userObj);
       return { user: userObj, error: null };
     }
-  } catch (firestoreErr) {
-    console.warn('Firestore dkm_accounts read error:', firestoreErr);
-  }
-
-  // 3. Fallback: Check Local Device Cache
-  const localUsers = getStoredLocalUsers();
-  const localUser = localUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-
-  if (localUser && (!localUser.password || localUser.password === pass)) {
-    const userObj = {
-      uid: localUser.uid,
-      email: localUser.email,
-      displayName: cleanEmail.split('@')[0],
+    return {
+      user: null,
+      error:
+        'Gagal terhubung ke server Cloud Firebase untuk verifikasi akun. Periksa koneksi internet Anda lalu coba lagi.',
     };
-    setStoredCurrentLocalUser(userObj);
-    return { user: userObj, error: null };
   }
-
-  // Final fallback: Instant seamless connect
-  const userObj = {
-    uid: defaultUid,
-    email: cleanEmail,
-    displayName: cleanEmail.split('@')[0],
-  };
-  setStoredCurrentLocalUser(userObj);
-  return { user: userObj, error: null };
 };
 
 export const loginWithGoogle = async () => {
@@ -390,31 +529,40 @@ export const loginWithGoogle = async () => {
     provider.setCustomParameters({ prompt: 'select_account' });
     const userCredential = await signInWithPopup(auth, provider);
     const cleanEmail = (userCredential.user.email || '').toLowerCase();
-    
-    // Register Google account in Firestore dkm_accounts
+
+    let canonicalUid = userCredential.user.uid;
+
     if (cleanEmail) {
       try {
         const accRef = doc(db, 'dkm_accounts', cleanEmail);
-        await setDoc(accRef, {
-          uid: userCredential.user.uid,
-          email: cleanEmail,
-          authProvider: 'google',
-          displayName: userCredential.user.displayName || cleanEmail.split('@')[0],
-          lastLoginAt: new Date().toISOString(),
-        }, { merge: true });
+        const resolved = await resolveCanonicalUidForEmail(cleanEmail, userCredential.user.uid);
+        canonicalUid = resolved.uid;
+
+        await setDoc(
+          accRef,
+          {
+            uid: canonicalUid,
+            email: cleanEmail,
+            googleUid: userCredential.user.uid,
+            authProvider: resolved.accData?.authProvider || 'google',
+            displayName: userCredential.user.displayName || cleanEmail.split('@')[0],
+            lastLoginAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
       } catch (e) {
         console.warn('Syncing Google user to dkm_accounts notice:', e);
       }
     }
 
     const userObj = {
-      uid: userCredential.user.uid,
+      uid: canonicalUid,
       email: cleanEmail,
       displayName: userCredential.user.displayName || cleanEmail.split('@')[0],
     };
     setStoredCurrentLocalUser(userObj);
 
-    return { user: userCredential.user, error: null };
+    return { user: userObj, error: null };
   } catch (err: any) {
     return { user: null, error: getAuthErrorMessage(err.code || err.message) };
   }
@@ -441,16 +589,27 @@ export const sendPasswordReset = async (email: string) => {
 
 export const resetOrUpdateAccountPassword = async (email: string, newPass: string) => {
   const cleanEmail = email.trim().toLowerCase();
-  const defaultUid = generateDeterministicUid(cleanEmail);
-  let finalUid = defaultUid;
+  if (!cleanEmail) {
+    return { user: null, error: 'Alamat email harus diisi.' };
+  }
+  if (!newPass || newPass.length < 6) {
+    return { user: null, error: 'Password baru minimal 6 karakter.' };
+  }
+
+  if (auth.currentUser && auth.currentUser.email?.toLowerCase() !== cleanEmail) {
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore
+    }
+  }
+
+  let finalUid = generateDeterministicUid(cleanEmail);
 
   try {
     const accRef = doc(db, 'dkm_accounts', cleanEmail);
-    const accSnap = await getDoc(accRef);
-    if (accSnap.exists()) {
-      const data = accSnap.data();
-      if (data.uid) finalUid = data.uid;
-    }
+    const resolved = await resolveCanonicalUidForEmail(cleanEmail);
+    finalUid = resolved.uid;
 
     await setDoc(
       accRef,
@@ -459,28 +618,24 @@ export const resetOrUpdateAccountPassword = async (email: string, newPass: strin
         email: cleanEmail,
         password: newPass,
         updatedAt: new Date().toISOString(),
+        lastLoginAt: new Date().toISOString(),
       },
       { merge: true }
     );
   } catch (err) {
-    console.warn('resetOrUpdateAccountPassword notice:', err);
+    console.warn('resetOrUpdateAccountPassword error:', err);
+    return {
+      user: null,
+      error: 'Gagal memperbarui password di Cloud. Periksa koneksi internet Anda.',
+    };
   }
 
-  // Update local cache
-  const localUsers = getStoredLocalUsers();
-  const existingIdx = localUsers.findIndex((u) => u.email.toLowerCase() === cleanEmail);
-  const updatedUser: LocalUserAccount = {
+  upsertLocalUserCache({
     uid: finalUid,
     email: cleanEmail,
     password: newPass,
     createdAt: new Date().toISOString(),
-  };
-  if (existingIdx >= 0) {
-    localUsers[existingIdx] = updatedUser;
-  } else {
-    localUsers.push(updatedUser);
-  }
-  localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(localUsers));
+  });
 
   const userObj = {
     uid: finalUid,
@@ -493,18 +648,15 @@ export const resetOrUpdateAccountPassword = async (email: string, newPass: strin
 
 export const recoverOrActivateAccount = async (email: string, initialPass?: string) => {
   const cleanEmail = email.trim().toLowerCase();
-  const defaultUid = generateDeterministicUid(cleanEmail);
-  let finalUid = defaultUid;
+  const { uid: finalUid, accData } = await resolveCanonicalUidForEmail(cleanEmail);
 
-  // Check if exists in cloud dkm_accounts
   try {
     const accRef = doc(db, 'dkm_accounts', cleanEmail);
-    const accSnap = await getDoc(accRef);
-    if (!accSnap.exists()) {
+    if (!accData) {
       await setDoc(
         accRef,
         {
-          uid: defaultUid,
+          uid: finalUid,
           email: cleanEmail,
           password: initialPass || '',
           createdAt: new Date().toISOString(),
@@ -512,12 +664,8 @@ export const recoverOrActivateAccount = async (email: string, initialPass?: stri
         },
         { merge: true }
       );
-    } else {
-      const data = accSnap.data();
-      if (data.uid) finalUid = data.uid;
-      if (initialPass) {
-        await setDoc(accRef, { password: initialPass }, { merge: true });
-      }
+    } else if (initialPass && !accData.password) {
+      await setDoc(accRef, { password: initialPass }, { merge: true });
     }
   } catch (e) {
     console.warn('recoverOrActivateAccount firestore notice:', e);
@@ -533,27 +681,56 @@ export const recoverOrActivateAccount = async (email: string, initialPass?: stri
 };
 
 export const subscribeAuth = (callback: (user: any | null) => void) => {
-  const checkCurrentState = (fbUser: User | null) => {
-    if (fbUser) {
+  const syncCanonicalUser = async (email: string, fallbackUid: string, displayName?: string | null) => {
+    const cleanEmail = email.trim().toLowerCase();
+    try {
+      const { uid: canonicalUid } = await resolveCanonicalUidForEmail(cleanEmail, fallbackUid);
+      const currentStored = getStoredCurrentLocalUser();
+      if (currentStored && currentStored.email?.toLowerCase() === cleanEmail && currentStored.uid === canonicalUid) {
+        return;
+      }
       const userObj = {
-        uid: fbUser.uid,
-        email: fbUser.email,
-        displayName: fbUser.displayName || fbUser.email?.split('@')[0],
+        uid: canonicalUid,
+        email: cleanEmail,
+        displayName: displayName || cleanEmail.split('@')[0],
       };
-      setStoredCurrentLocalUser(userObj);
+      localStorage.setItem(CURRENT_LOCAL_USER_KEY, JSON.stringify(userObj));
       callback(userObj);
-    } else {
-      const localUser = getStoredCurrentLocalUser();
-      callback(localUser);
+    } catch {
+      // ignore offline error
     }
   };
 
-  const unsubscribeFb = onAuthStateChanged(auth, (user) => {
-    checkCurrentState(user);
+  const unsubscribeFb = onAuthStateChanged(auth, (fbUser) => {
+    const storedUser = getStoredCurrentLocalUser();
+    if (fbUser && fbUser.email) {
+      const cleanEmail = fbUser.email.toLowerCase();
+      // If a different email was explicitly signed in via dkm_accounts, keep the explicit session
+      if (storedUser && storedUser.email && storedUser.email.toLowerCase() !== cleanEmail) {
+        callback(storedUser);
+        return;
+      }
+      const initialUid =
+        storedUser && storedUser.email?.toLowerCase() === cleanEmail ? storedUser.uid : fbUser.uid;
+      const userObj = {
+        uid: initialUid,
+        email: cleanEmail,
+        displayName: fbUser.displayName || cleanEmail.split('@')[0],
+      };
+      localStorage.setItem(CURRENT_LOCAL_USER_KEY, JSON.stringify(userObj));
+      callback(userObj);
+      syncCanonicalUser(cleanEmail, fbUser.uid, fbUser.displayName);
+    } else {
+      callback(storedUser);
+      if (storedUser?.email) {
+        syncCanonicalUser(storedUser.email, storedUser.uid, storedUser.displayName);
+      }
+    }
   });
 
   const handleCustomAuthEvent = () => {
-    checkCurrentState(auth.currentUser);
+    const storedUser = getStoredCurrentLocalUser();
+    callback(storedUser);
   };
 
   window.addEventListener('dkm_auth_state_changed', handleCustomAuthEvent);
@@ -581,21 +758,61 @@ export const getOrCreateMosquePublicId = (): string => {
   }
 };
 
+export interface CloudSyncPayload {
+  source: 'settings' | 'transactions';
+  settingsExists?: boolean;
+  mosqueProfile?: MosqueProfile;
+  transactions?: Transaction[];
+  categoriesPemasukan?: string[];
+  categoriesPengeluaran?: string[];
+  categoriesSewa?: string[];
+  posDanaList?: string[];
+  metodePembayaranList?: string[];
+  businessUnits?: MosqueBusinessUnit[];
+  businessRecords?: BusinessRecord[];
+  landTenants?: LandTenant[];
+}
+
+// One-time manual pull from Firestore (for explicit "Sinkronkan Sekarang" button)
+export const fetchCloudDataOnce = async (userId: string): Promise<CloudSyncPayload[]> => {
+  const results: CloudSyncPayload[] = [];
+  if (!userId) return results;
+
+  const settingsSnap = await getDoc(doc(db, 'users', userId, 'settings', 'config'));
+  if (settingsSnap.exists()) {
+    const data = settingsSnap.data();
+    results.push({
+      source: 'settings',
+      settingsExists: true,
+      mosqueProfile: data.mosqueProfile,
+      categoriesPemasukan: data.categoriesPemasukan,
+      categoriesPengeluaran: data.categoriesPengeluaran,
+      categoriesSewa: data.categoriesSewa,
+      posDanaList: data.posDanaList,
+      metodePembayaranList: data.metodePembayaranList,
+      businessUnits: data.businessUnits,
+      businessRecords: data.businessRecords,
+      landTenants: data.landTenants,
+    });
+  } else {
+    results.push({ source: 'settings', settingsExists: false });
+  }
+
+  const trxSnap = await getDocs(collection(db, 'users', userId, 'transactions'));
+  const trxs: Transaction[] = [];
+  trxSnap.forEach((docSnap) => {
+    trxs.push({ id: docSnap.id, ...docSnap.data() } as Transaction);
+  });
+  trxs.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+  results.push({ source: 'transactions', transactions: trxs });
+
+  return results;
+};
+
 // Firestore Sync Services for Logged-In Account or Public Mosque ID
 export const subscribeFirestoreData = (
   userId: string,
-  onDataUpdate: (data: {
-    mosqueProfile?: MosqueProfile;
-    transactions?: Transaction[];
-    categoriesPemasukan?: string[];
-    categoriesPengeluaran?: string[];
-    categoriesSewa?: string[];
-    posDanaList?: string[];
-    metodePembayaranList?: string[];
-    businessUnits?: MosqueBusinessUnit[];
-    businessRecords?: BusinessRecord[];
-    landTenants?: LandTenant[];
-  }) => void
+  onDataUpdate: (data: CloudSyncPayload) => void
 ) => {
   if (!userId) return () => {};
 
@@ -607,6 +824,8 @@ export const subscribeFirestoreData = (
       if (docSnap.exists()) {
         const data = docSnap.data();
         onDataUpdate({
+          source: 'settings',
+          settingsExists: true,
           mosqueProfile: data.mosqueProfile,
           categoriesPemasukan: data.categoriesPemasukan,
           categoriesPengeluaran: data.categoriesPengeluaran,
@@ -617,10 +836,15 @@ export const subscribeFirestoreData = (
           businessRecords: data.businessRecords,
           landTenants: data.landTenants,
         });
+      } else {
+        onDataUpdate({
+          source: 'settings',
+          settingsExists: false,
+        });
       }
     },
     (err) => {
-      console.warn('Firestore settings subscription notice:', err);
+      handleFirestoreError(err, OperationType.GET, `users/${userId}/settings/config`);
     }
   );
 
@@ -635,10 +859,13 @@ export const subscribeFirestoreData = (
       });
       // Sort by date descending
       trxs.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
-      onDataUpdate({ transactions: trxs });
+      onDataUpdate({
+        source: 'transactions',
+        transactions: trxs,
+      });
     },
     (err) => {
-      console.warn('Firestore transactions subscription notice:', err);
+      handleFirestoreError(err, OperationType.LIST, `users/${userId}/transactions`);
     }
   );
 

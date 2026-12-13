@@ -309,49 +309,79 @@ export default function App() {
   useEffect(() => {
     if (currentUser?.uid) {
       const currentUid = currentUser.uid;
+      let settingsKnownExists: boolean | null = null;
+      let hasSeededSettings = false;
+      let hasSeededTransactions = false;
+
       const unsubscribeData = subscribeFirestoreData(currentUid, (data) => {
-        if (data.mosqueProfile) {
-          setMosqueProfile(data.mosqueProfile);
-          localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(data.mosqueProfile));
-        } else {
-          // Sync existing local profile to Firestore if cloud doesn't have it yet
-          const savedProfile = localStorage.getItem(STORAGE_KEY_PROFILE);
-          if (savedProfile) {
+        if (data.source === 'settings') {
+          settingsKnownExists = Boolean(data.settingsExists);
+
+          if (data.settingsExists) {
+            if (data.mosqueProfile) {
+              setMosqueProfile(data.mosqueProfile);
+              localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(data.mosqueProfile));
+            }
+            if (data.categoriesPemasukan !== undefined && Array.isArray(data.categoriesPemasukan) && data.categoriesPemasukan.length > 0) {
+              setCategoriesPemasukan(data.categoriesPemasukan);
+              localStorage.setItem(STORAGE_KEY_CATEGORIES_PEMASUKAN, JSON.stringify(data.categoriesPemasukan));
+            }
+            if (data.categoriesPengeluaran !== undefined && Array.isArray(data.categoriesPengeluaran) && data.categoriesPengeluaran.length > 0) {
+              setCategoriesPengeluaran(data.categoriesPengeluaran);
+              localStorage.setItem(STORAGE_KEY_CATEGORIES_PENGELUARAN, JSON.stringify(data.categoriesPengeluaran));
+            }
+            if (data.categoriesSewa !== undefined && Array.isArray(data.categoriesSewa) && data.categoriesSewa.length > 0) {
+              setCategoriesSewa(data.categoriesSewa);
+              localStorage.setItem(STORAGE_KEY_CATEGORIES_SEWA, JSON.stringify(data.categoriesSewa));
+            }
+            if (data.posDanaList !== undefined && Array.isArray(data.posDanaList) && data.posDanaList.length > 0) {
+              setPosDanaList(data.posDanaList);
+              localStorage.setItem(STORAGE_KEY_POS_DANA, JSON.stringify(data.posDanaList));
+            }
+            if (data.metodePembayaranList !== undefined && Array.isArray(data.metodePembayaranList) && data.metodePembayaranList.length > 0) {
+              setMetodePembayaranList(data.metodePembayaranList);
+              localStorage.setItem(STORAGE_KEY_METODE_PEMBAYARAN, JSON.stringify(data.metodePembayaranList));
+            }
+            if (data.businessUnits !== undefined && Array.isArray(data.businessUnits) && data.businessUnits.length > 0) {
+              setBusinessUnits(data.businessUnits);
+              localStorage.setItem(STORAGE_KEY_BUSINESS_UNITS, JSON.stringify(data.businessUnits));
+            }
+            if (data.businessRecords !== undefined && Array.isArray(data.businessRecords)) {
+              setBusinessRecords(data.businessRecords);
+              localStorage.setItem(STORAGE_KEY_BUSINESS_RECORDS, JSON.stringify(data.businessRecords));
+            }
+            if (data.landTenants !== undefined && Array.isArray(data.landTenants)) {
+              setLandTenants(data.landTenants);
+              localStorage.setItem(STORAGE_KEY_LAND_TENANTS, JSON.stringify(data.landTenants));
+            }
+          } else if (!hasSeededSettings) {
+            // Brand new cloud account: seed initial/local settings once
+            hasSeededSettings = true;
             try {
-              const parsed = JSON.parse(savedProfile);
-              saveSettingsToFirestore(currentUid, { mosqueProfile: parsed });
+              const savedProfile = localStorage.getItem(STORAGE_KEY_PROFILE);
+              const parsedProfile = savedProfile ? JSON.parse(savedProfile) : initialMosqueProfile;
+              const savedTenants = localStorage.getItem(STORAGE_KEY_LAND_TENANTS);
+              const parsedTenants = savedTenants ? JSON.parse(savedTenants) : initialLandTenants;
+              saveSettingsToFirestore(currentUid, {
+                mosqueProfile: parsedProfile,
+                categoriesPemasukan,
+                categoriesPengeluaran,
+                categoriesSewa,
+                posDanaList,
+                metodePembayaranList,
+                landTenants: Array.isArray(parsedTenants) ? parsedTenants : initialLandTenants,
+              });
             } catch (e) {
               console.error(e);
             }
           }
-        }
-
-        if (data.categoriesPemasukan !== undefined && Array.isArray(data.categoriesPemasukan) && data.categoriesPemasukan.length > 0) {
-          setCategoriesPemasukan(data.categoriesPemasukan);
-          localStorage.setItem(STORAGE_KEY_CATEGORIES_PEMASUKAN, JSON.stringify(data.categoriesPemasukan));
-        }
-        if (data.categoriesPengeluaran !== undefined && Array.isArray(data.categoriesPengeluaran) && data.categoriesPengeluaran.length > 0) {
-          setCategoriesPengeluaran(data.categoriesPengeluaran);
-          localStorage.setItem(STORAGE_KEY_CATEGORIES_PENGELUARAN, JSON.stringify(data.categoriesPengeluaran));
-        }
-        if (data.categoriesSewa !== undefined && Array.isArray(data.categoriesSewa) && data.categoriesSewa.length > 0) {
-          setCategoriesSewa(data.categoriesSewa);
-          localStorage.setItem(STORAGE_KEY_CATEGORIES_SEWA, JSON.stringify(data.categoriesSewa));
-        }
-        if (data.posDanaList !== undefined && Array.isArray(data.posDanaList) && data.posDanaList.length > 0) {
-          setPosDanaList(data.posDanaList);
-          localStorage.setItem(STORAGE_KEY_POS_DANA, JSON.stringify(data.posDanaList));
-        }
-        if (data.metodePembayaranList !== undefined && Array.isArray(data.metodePembayaranList) && data.metodePembayaranList.length > 0) {
-          setMetodePembayaranList(data.metodePembayaranList);
-          localStorage.setItem(STORAGE_KEY_METODE_PEMBAYARAN, JSON.stringify(data.metodePembayaranList));
-        }
-        if (data.transactions !== undefined && Array.isArray(data.transactions)) {
+        } else if (data.source === 'transactions' && Array.isArray(data.transactions)) {
           if (data.transactions.length > 0) {
             setTransactions(data.transactions);
             localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(data.transactions));
-          } else {
-            // Firestore transactions is empty, but local might have items: back them up to Firestore!
+          } else if (settingsKnownExists === false && !hasSeededTransactions) {
+            // Only upload local transactions if this is confirmed to be a brand-new empty cloud account
+            hasSeededTransactions = true;
             const saved = localStorage.getItem(STORAGE_KEY_TRANSACTIONS);
             if (saved) {
               try {
@@ -363,19 +393,11 @@ export default function App() {
                 console.error(e);
               }
             }
+          } else if (settingsKnownExists === true) {
+            // Cloud settings exist and cloud transactions are genuinely empty
+            setTransactions([]);
+            localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify([]));
           }
-        }
-        if (data.businessUnits !== undefined && Array.isArray(data.businessUnits) && data.businessUnits.length > 0) {
-          setBusinessUnits(data.businessUnits);
-          localStorage.setItem(STORAGE_KEY_BUSINESS_UNITS, JSON.stringify(data.businessUnits));
-        }
-        if (data.businessRecords !== undefined && Array.isArray(data.businessRecords)) {
-          setBusinessRecords(data.businessRecords);
-          localStorage.setItem(STORAGE_KEY_BUSINESS_RECORDS, JSON.stringify(data.businessRecords));
-        }
-        if (data.landTenants !== undefined && Array.isArray(data.landTenants) && data.landTenants.length > 0) {
-          setLandTenants(data.landTenants);
-          localStorage.setItem(STORAGE_KEY_LAND_TENANTS, JSON.stringify(data.landTenants));
         }
       });
 
@@ -1296,11 +1318,12 @@ export default function App() {
     }
   };
 
-  // Auto-sync real DKM data to Firestore so public visitors always receive live real data
+  // Auto-sync anonymous public ID only when NOT logged into an authenticated DKM account
+  // (Authenticated accounts pull from Firestore via subscribeFirestoreData so a new device never overwrites cloud data)
   useEffect(() => {
-    if (!dkmParam && !isPublicMode) {
-      const syncId = currentUser?.uid || getOrCreateMosquePublicId();
-      saveSettingsToFirestore(syncId, {
+    if (!dkmParam && !isPublicMode && !currentUser?.uid) {
+      const publicSyncId = getOrCreateMosquePublicId();
+      saveSettingsToFirestore(publicSyncId, {
         mosqueProfile,
         categoriesPemasukan,
         categoriesPengeluaran,
@@ -1312,7 +1335,7 @@ export default function App() {
         landTenants,
       });
       if (transactions.length > 0) {
-        bulkSaveTransactionsToFirestore(syncId, transactions);
+        bulkSaveTransactionsToFirestore(publicSyncId, transactions);
       }
     }
   }, [currentUser?.uid]);

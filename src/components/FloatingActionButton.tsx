@@ -45,7 +45,7 @@ export const FloatingActionButton: React.FC<FloatingActionButtonProps> = ({
     <div
       ref={menuRef}
       id="floating-action-container"
-      className="fixed bottom-20 md:bottom-8 right-4 sm:right-6 z-40 flex flex-col items-end print:hidden select-none"
+      className="fixed bottom-22 md:bottom-8 right-4 sm:right-6 z-40 flex flex-col items-end print:hidden select-none"
     >
       {/* Speed Dial Menu Items */}
       {isOpen && (
@@ -54,13 +54,13 @@ export const FloatingActionButton: React.FC<FloatingActionButtonProps> = ({
           <button
             id="fab-action-pemasukan"
             onClick={() => handleAction(() => onOpenAddTransaction('pemasukan'))}
-            className="flex items-center gap-2.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-full shadow-lg hover:shadow-xl transition-all transform hover:-translate-x-1 active:scale-95 text-xs font-semibold group cursor-pointer border border-emerald-400/30"
+            className="flex items-center gap-2.5 px-3.5 py-2 bg-emerald-600/75 hover:bg-emerald-600/90 backdrop-blur-xl text-white rounded-full shadow-lg hover:shadow-xl transition-all transform hover:-translate-x-1 active:scale-95 text-xs font-semibold group cursor-pointer border border-white/30"
           >
-            <span className="bg-emerald-800/80 px-2 py-0.5 rounded text-[11px] font-medium text-emerald-100 group-hover:bg-emerald-900">
+            <span className="bg-emerald-900/60 px-2 py-0.5 rounded text-[11px] font-medium text-emerald-100 group-hover:bg-emerald-950/80">
               Infaq / Sedekah
             </span>
             <span className="whitespace-nowrap font-bold">+ Pemasukan Kas</span>
-            <span className="w-7 h-7 bg-white text-emerald-700 rounded-full flex items-center justify-center shadow-inner">
+            <span className="w-7 h-7 bg-white/90 text-emerald-700 rounded-full flex items-center justify-center shadow-inner">
               <ArrowDownLeft className="w-4 h-4 stroke-[2.5]" />
             </span>
           </button>
@@ -69,13 +69,13 @@ export const FloatingActionButton: React.FC<FloatingActionButtonProps> = ({
           <button
             id="fab-action-pengeluaran"
             onClick={() => handleAction(() => onOpenAddTransaction('pengeluaran'))}
-            className="flex items-center gap-2.5 px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-full shadow-lg hover:shadow-xl transition-all transform hover:-translate-x-1 active:scale-95 text-xs font-semibold group cursor-pointer border border-rose-400/30"
+            className="flex items-center gap-2.5 px-3.5 py-2 bg-rose-600/75 hover:bg-rose-600/90 backdrop-blur-xl text-white rounded-full shadow-lg hover:shadow-xl transition-all transform hover:-translate-x-1 active:scale-95 text-xs font-semibold group cursor-pointer border border-white/30"
           >
-            <span className="bg-rose-800/80 px-2 py-0.5 rounded text-[11px] font-medium text-rose-100 group-hover:bg-rose-900">
+            <span className="bg-rose-900/60 px-2 py-0.5 rounded text-[11px] font-medium text-rose-100 group-hover:bg-rose-950/80">
               Operasional / Renovasi
             </span>
             <span className="whitespace-nowrap font-bold">- Pengeluaran Kas</span>
-            <span className="w-7 h-7 bg-white text-rose-700 rounded-full flex items-center justify-center shadow-inner">
+            <span className="w-7 h-7 bg-white/90 text-rose-700 rounded-full flex items-center justify-center shadow-inner">
               <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
             </span>
           </button>
@@ -84,13 +84,13 @@ export const FloatingActionButton: React.FC<FloatingActionButtonProps> = ({
           <button
             id="fab-action-business"
             onClick={() => handleAction(() => onNavigateToBusiness(true))}
-            className="flex items-center gap-2.5 px-3.5 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 rounded-full shadow-lg hover:shadow-xl transition-all transform hover:-translate-x-1 active:scale-95 text-xs font-semibold group cursor-pointer border border-amber-300/40"
+            className="flex items-center gap-2.5 px-3.5 py-2 bg-amber-500/80 hover:bg-amber-500/95 backdrop-blur-xl text-slate-950 rounded-full shadow-lg hover:shadow-xl transition-all transform hover:-translate-x-1 active:scale-95 text-xs font-semibold group cursor-pointer border border-white/40"
           >
-            <span className="bg-amber-700/30 px-2 py-0.5 rounded text-[11px] font-bold text-amber-950">
+            <span className="bg-amber-800/25 px-2 py-0.5 rounded text-[11px] font-bold text-amber-950">
               Lahan Wakaf
             </span>
             <span className="whitespace-nowrap font-bold">Penyewa Tanah & Sewa</span>
-            <span className="w-7 h-7 bg-slate-900 text-amber-400 rounded-full flex items-center justify-center shadow-inner">
+            <span className="w-7 h-7 bg-slate-900/90 text-amber-400 rounded-full flex items-center justify-center shadow-inner">
               <UserCheck className="w-3.5 h-3.5" />
             </span>
           </button>
@@ -101,10 +101,10 @@ export const FloatingActionButton: React.FC<FloatingActionButtonProps> = ({
       <button
         id="main-floating-action-button"
         onClick={() => setIsOpen(!isOpen)}
-        className={`flex items-center justify-center w-13 h-13 sm:w-14 sm:h-14 rounded-full shadow-2xl transition-all duration-300 transform active:scale-90 cursor-pointer focus:outline-none focus:ring-4 focus:ring-emerald-400/50 ${
+        className={`flex items-center justify-center w-13 h-13 sm:w-14 sm:h-14 rounded-full shadow-2xl backdrop-blur-xl transition-all duration-300 transform active:scale-90 cursor-pointer focus:outline-none focus:ring-4 focus:ring-emerald-400/50 ${
           isOpen
-            ? 'bg-slate-800 text-white rotate-45 hover:bg-slate-900 border-2 border-slate-700'
-            : 'bg-gradient-to-tr from-emerald-700 via-emerald-600 to-teal-500 hover:from-emerald-600 hover:to-teal-400 text-white hover:scale-105 shadow-emerald-700/40 hover:shadow-emerald-700/60 ring-2 ring-white/60'
+            ? 'bg-slate-900/65 text-white rotate-45 hover:bg-slate-900/85 border border-white/30'
+            : 'bg-emerald-600/55 hover:bg-emerald-600/75 text-white hover:scale-105 shadow-emerald-900/30 border border-white/45 ring-1 ring-white/25'
         }`}
         title={isOpen ? 'Tutup menu' : 'Tambah transaksi kas / sewa tanah (+)'}
         aria-label="Tombol Tambah Transaksi Kas Melayang"

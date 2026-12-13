@@ -15,8 +15,6 @@ import {
   CloudCheck,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
-  Key,
   Smartphone,
   Laptop,
 } from 'lucide-react';
@@ -27,7 +25,6 @@ import {
   loginWithGoogle,
   logoutUser,
   sendPasswordReset,
-  recoverOrActivateAccount,
   resetOrUpdateAccountPassword,
 } from '../lib/firebase';
 
@@ -54,6 +51,8 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  const [isSyncChecking, setIsSyncChecking] = useState(false);
+
   const resetForm = () => {
     setEmail('');
     setPassword('');
@@ -68,17 +67,25 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
     resetForm();
   };
 
-  const handleRecoverTargetAccount = async (targetEmail: string) => {
+  const handleVerifyCloudSync = async () => {
+    if (!currentUser?.uid) return;
     setErrorMsg(null);
     setSuccessMsg(null);
-    setIsLoading(true);
+    setIsSyncChecking(true);
     try {
-      const user = await recoverOrActivateAccount(targetEmail, 'dkm123456');
-      setSuccessMsg(`Akun ${user.email} berhasil dihubungkan ke laptop ini! Semua data kas telah disinkronkan dari cloud.`);
+      const { fetchCloudDataOnce } = await import('../lib/firebase');
+      const payloads = await fetchCloudDataOnce(currentUser.uid);
+      const settingsPayload = payloads.find((p) => p.source === 'settings');
+      const trxPayload = payloads.find((p) => p.source === 'transactions');
+      const trxCount = trxPayload?.transactions?.length ?? 0;
+      const masjidName = settingsPayload?.mosqueProfile?.namaMasjid;
+      setSuccessMsg(
+        `Sinkronisasi Cloud terhubung!${masjidName ? ` Masjid: ${masjidName} •` : ''} ${trxCount} transaksi tersimpan aman di Cloud.`
+      );
     } catch (err: any) {
-      setErrorMsg('Gagal menghubungkan akun: ' + (err?.message || err));
+      setErrorMsg('Gagal memeriksa sinkronisasi Cloud: ' + (err?.message || err));
     } finally {
-      setIsLoading(false);
+      setIsSyncChecking(false);
     }
   };
 
@@ -213,15 +220,18 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             <span className="font-semibold">{errorMsg}</span>
           </div>
-          {email && (
+          {email && mode === 'login' && (
             <div className="pt-1 flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => handleRecoverTargetAccount(email.trim())}
-                className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] rounded-lg transition cursor-pointer flex items-center gap-1 shadow-xs"
+                onClick={() => {
+                  setMode('forgot');
+                  setErrorMsg(null);
+                }}
+                className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] rounded-lg transition cursor-pointer flex items-center gap-1 shadow-xs"
               >
-                <Key className="w-3 h-3" />
-                <span>Hubungkan Instan: {email.trim()}</span>
+                <KeyRound className="w-3 h-3" />
+                <span>Atur Ulang Password: {email.trim()}</span>
               </button>
             </div>
           )}
@@ -261,14 +271,28 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
             </div>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700/80 text-xs text-slate-300 space-y-2">
-            <div className="flex items-center gap-2 text-emerald-400 font-semibold">
-              <ShieldCheck className="w-4 h-4" />
-              <span>Sinkronisasi Multi-Perangkat Aktif (HP & Laptop)</span>
+          <div className="bg-slate-800/80 p-3.5 rounded-xl border border-slate-700/80 text-xs text-slate-300 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-emerald-400 font-semibold">
+                <ShieldCheck className="w-4 h-4" />
+                <span>Sinkronisasi Multi-Perangkat Aktif (HP & Laptop)</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleVerifyCloudSync}
+                disabled={isSyncChecking}
+                className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-bold rounded-lg transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${isSyncChecking ? 'animate-spin' : ''}`} />
+                <span>{isSyncChecking ? 'Memeriksa...' : 'Cek Sinkronisasi'}</span>
+              </button>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
-              Seluruh data buku kas, profil masjid, rekap usaha, dan data sewa tersimpan aman di cloud Firebase. Anda dapat membuka akun <strong className="text-slate-200">{currentUser.email}</strong> di HP, Laptop, atau Tablet lain secara bersamaan.
+              Seluruh data buku kas, profil masjid, rekap usaha, dan data sewa tersimpan aman di cloud Firebase. Gunakan akun <strong className="text-slate-200">{currentUser.email}</strong> (via Google atau Email &amp; Password yang sama) di HP, Laptop, atau Tablet lain untuk membuka data yang sama.
             </p>
+            <div className="text-[10px] text-slate-400 font-mono bg-slate-900/70 px-2.5 py-1.5 rounded-lg border border-slate-700/60 truncate">
+              ID Sinkronisasi: {currentUser.uid}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
@@ -297,39 +321,24 @@ export const AuthAccountTab: React.FC<AuthAccountTabProps> = ({
         /* Not Logged In - Login / Register / Forgot Form */
         <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-sm">
           {/* Multi-Device Login Helper Banner */}
-          <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border border-emerald-200 p-4 rounded-xl space-y-3">
+          <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border border-emerald-200 p-4 rounded-xl space-y-2">
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-xl bg-emerald-700 text-white flex items-center justify-center shrink-0 shadow-xs">
                 <ShieldCheck className="w-5 h-5" />
               </div>
               <div className="flex-1">
                 <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
-                  <span>Sinkronisasi Multi-Perangkat (HP & Laptop)</span>
+                  <span>Sinkronisasi Multi-Perangkat (HP &amp; Laptop)</span>
                   <span className="bg-emerald-600 text-white text-[9px] px-1.5 py-0.5 rounded font-bold">Cloud Sync</span>
                 </h4>
                 <p className="text-[11px] text-slate-600 leading-relaxed mt-0.5">
-                  Klik tombol di bawah untuk langsung menghubungkan akun DKM Anda di laptop ini tanpa hambatan:
+                  Masuk menggunakan <strong>Akun Google</strong> atau <strong>Email &amp; Password</strong> yang sama di HP dan Laptop agar seluruh data kas dan sewa langsung terhubung otomatis.
                 </p>
               </div>
             </div>
-
-            <div className="flex flex-wrap gap-2 pt-1 border-t border-emerald-100">
-              <button
-                type="button"
-                onClick={() => handleRecoverTargetAccount('didinkomarudin058@gmail.com')}
-                className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-lg transition shrink-0 cursor-pointer flex items-center gap-1.5 shadow-xs"
-              >
-                <Laptop className="w-3.5 h-3.5 text-amber-300" />
-                <span>Hubungkan Akun: didinkomarudin058@gmail.com</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleRecoverTargetAccount('bulqia89@gmail.com')}
-                className="px-3 py-1.5 bg-slate-700 hover:bg-slate-800 text-white font-semibold text-xs rounded-lg transition shrink-0 cursor-pointer flex items-center gap-1.5 shadow-xs"
-              >
-                <Smartphone className="w-3.5 h-3.5 text-slate-300" />
-                <span>Hubungkan Akun: bulqia89@gmail.com</span>
-              </button>
+            <div className="flex items-center gap-4 text-[11px] text-emerald-800 font-semibold pt-1 border-t border-emerald-100">
+              <span className="flex items-center gap-1"><Smartphone className="w-3.5 h-3.5" /> HP / Android</span>
+              <span className="flex items-center gap-1"><Laptop className="w-3.5 h-3.5" /> Laptop / PC</span>
             </div>
           </div>
 
