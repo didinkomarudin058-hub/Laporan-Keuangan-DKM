@@ -20,12 +20,13 @@
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
 
-    <!-- Register Service Worker -->
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
           navigator.serviceWorker.register('/sw.js')
-            .then((reg) => console.log('PWA ServiceWorker registered:', reg.scope))
+            .then((reg) => {
+              reg.update().catch(() => {});
+            })
             .catch((err) => console.log('PWA ServiceWorker registration failed:', err));
         });
       }

@@ -19,8 +19,11 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getCountFromServer,
   collection,
   collectionGroup,
+  query,
+  limit,
   onSnapshot,
   deleteDoc,
   writeBatch,
@@ -45,12 +48,54 @@ export const db = getFirestore(
   firebaseConfig.firestoreDatabaseId || '(default)'
 );
 
+export const FIRESTORE_CONSOLE_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId || '(default)'}/data?openUpgradeDialog=true`;
+
+let quotaExhaustedUntil = 0;
+const quotaListeners = new Set<() => void>();
+
+export const isQuotaError = (err: unknown): boolean => {
+  const code = (err as any)?.code || '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    code === 'resource-exhausted' ||
+    /resource-exhausted|Quota exceeded/i.test(msg)
+  );
+};
+
+export const isFirestoreQuotaExhausted = (): boolean => {
+  return Date.now() < quotaExhaustedUntil;
+};
+
+export const markFirestoreQuotaExceeded = () => {
+  // Pause automatic/background Firestore writes for 5 minutes after hitting daily quota
+  quotaExhaustedUntil = Date.now() + 5 * 60 * 1000;
+  quotaListeners.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // ignore
+    }
+  });
+};
+
+export const onFirestoreQuotaExceeded = (callback: () => void) => {
+  quotaListeners.add(callback);
+  if (isFirestoreQuotaExhausted()) {
+    callback();
+  }
+  return () => {
+    quotaListeners.delete(callback);
+  };
+};
+
 // Startup connection check to Firestore
 async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    if (isQuotaError(error)) {
+      markFirestoreQuotaExceeded();
+    } else if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration (client is offline).');
     }
   }
@@ -220,16 +265,31 @@ const scoreUidCloudData = async (uid: string): Promise<UidCloudScore> => {
       }
     }
 
-    const trxSnap = await getDocs(collection(db, 'users', uid, 'transactions'));
-    totalTrxCount = trxSnap.size;
-    trxSnap.forEach((d) => {
-      if (!DEMO_TRX_IDS.has(d.id)) {
-        nonDemoTrxCount++;
-      }
-    });
+    const trxColl = collection(db, 'users', uid, 'transactions');
+    try {
+      const countSnap = await getCountFromServer(trxColl);
+      totalTrxCount = countSnap.data().count || 0;
+    } catch {
+      totalTrxCount = 0;
+    }
+    if (totalTrxCount > 0) {
+      const sampleSnap = await getDocs(query(trxColl, limit(25)));
+      let sampleNonDemo = 0;
+      sampleSnap.forEach((d) => {
+        if (!DEMO_TRX_IDS.has(d.id)) {
+          sampleNonDemo++;
+        }
+      });
+      nonDemoTrxCount =
+        sampleSnap.size > 0 && sampleNonDemo === sampleSnap.size
+          ? totalTrxCount
+          : sampleNonDemo + Math.max(0, totalTrxCount - sampleSnap.size);
+    }
     score += nonDemoTrxCount * 100 + totalTrxCount;
-  } catch {
-    // ignore read error
+  } catch (err) {
+    if (isQuotaError(err)) {
+      markFirestoreQuotaExceeded();
+    }
   }
 
   return {
@@ -295,15 +355,20 @@ export const resolveCanonicalUidForEmail = async (
     if (!accData?.uid || !storedScore || (!storedHasRealData && best.score > storedScore.score)) {
       chosenUid = best.uid;
       // Heal dkm_accounts if it was pointing to an empty/demo UID while real data sits on another UID
-      if (accData && accData.uid !== chosenUid && (best.hasCustomProfile || best.nonDemoTrxCount > 0 || best.nonDemoTenantCount > 0 || best.nonDemoBusinessCount > 0)) {
+      if (
+        !isFirestoreQuotaExhausted() &&
+        accData &&
+        accData.uid !== chosenUid &&
+        (best.hasCustomProfile || best.nonDemoTrxCount > 0 || best.nonDemoTenantCount > 0 || best.nonDemoBusinessCount > 0)
+      ) {
         try {
           await setDoc(
             accRef,
             { uid: chosenUid, recoveredUidAt: new Date().toISOString() },
             { merge: true }
           );
-        } catch {
-          // ignore
+        } catch (err) {
+          if (isQuotaError(err)) markFirestoreQuotaExceeded();
         }
       }
     } else {
@@ -360,15 +425,15 @@ export const scanRecoverableMosqueAccounts = async (): Promise<RecoverableMosque
     }
   });
 
-  const publicId = getOrCreateMosquePublicId();
+  const publicId = getExistingMosquePublicId();
   if (publicId) {
     candidateUids.add(publicId);
   }
   candidateUids.add('dkm_masjid_utama');
 
-  // 1. Scan all registered accounts in dkm_accounts
+  // 1. Scan all registered accounts in dkm_accounts (bounded)
   try {
-    const accSnap = await getDocs(collection(db, 'dkm_accounts'));
+    const accSnap = await getDocs(query(collection(db, 'dkm_accounts'), limit(50)));
     accSnap.forEach((docSnap) => {
       const data = docSnap.data();
       const email = (data.email || docSnap.id || '').toLowerCase();
@@ -387,30 +452,31 @@ export const scanRecoverableMosqueAccounts = async (): Promise<RecoverableMosque
       }
     });
   } catch (e) {
+    if (isQuotaError(e)) markFirestoreQuotaExceeded();
     console.warn('Scan dkm_accounts notice:', e);
   }
 
-  // 2. Scan top-level users collection if docs exist
+  // 2. Scan top-level users collection if docs exist (bounded)
   try {
-    const usersSnap = await getDocs(collection(db, 'users'));
+    const usersSnap = await getDocs(query(collection(db, 'users'), limit(50)));
     usersSnap.forEach((docSnap) => {
       candidateUids.add(docSnap.id);
     });
-  } catch {
-    // ignore
+  } catch (e) {
+    if (isQuotaError(e)) markFirestoreQuotaExceeded();
   }
 
-  // 3. Scan collectionGroup('settings') so orphaned/unlinked mosque configs are also found
+  // 3. Scan collectionGroup('settings') so orphaned/unlinked mosque configs are also found (bounded)
   try {
-    const settingsGroupSnap = await getDocs(collectionGroup(db, 'settings'));
+    const settingsGroupSnap = await getDocs(query(collectionGroup(db, 'settings'), limit(50)));
     settingsGroupSnap.forEach((docSnap) => {
       const parentUserDoc = docSnap.ref.parent.parent;
       if (parentUserDoc?.id) {
         candidateUids.add(parentUserDoc.id);
       }
     });
-  } catch {
-    // ignore if rules/index not ready
+  } catch (e) {
+    if (isQuotaError(e)) markFirestoreQuotaExceeded();
   }
 
   const allUids = Array.from(candidateUids).filter(Boolean);
@@ -531,23 +597,38 @@ export const deleteCloudMosqueAccount = async (
       }
     }
 
-    // 2. Delete dkm_accounts/{email} registry if requested & linked to targetUid
-    if (deleteAccountRegistry && cleanEmail && !cleanEmail.endsWith('@cloud.dkm')) {
-      try {
-        const accRef = doc(db, 'dkm_accounts', cleanEmail);
-        const accSnap = await getDoc(accRef);
-        if (accSnap.exists()) {
-          const accData = accSnap.data();
-          if (
-            deleteFirebaseAuth ||
-            accData.uid === targetUid ||
-            accData.googleUid === targetUid
-          ) {
-            await deleteDoc(accRef);
+    // 2. Delete dkm_accounts registry entries linked to targetUid / cleanEmail
+    if (deleteAccountRegistry) {
+      if (cleanEmail && !cleanEmail.endsWith('@cloud.dkm')) {
+        try {
+          const accRef = doc(db, 'dkm_accounts', cleanEmail);
+          const accSnap = await getDoc(accRef);
+          if (accSnap.exists()) {
+            const accData = accSnap.data();
+            if (
+              deleteFirebaseAuth ||
+              accData.uid === targetUid ||
+              accData.googleUid === targetUid
+            ) {
+              await deleteDoc(accRef);
+            }
           }
+        } catch (e) {
+          handleFirestoreError(e, OperationType.DELETE, `dkm_accounts/${cleanEmail}`);
         }
-      } catch (e) {
-        handleFirestoreError(e, OperationType.DELETE, `dkm_accounts/${cleanEmail}`);
+      }
+      if (targetUid) {
+        try {
+          const allAccSnap = await getDocs(query(collection(db, 'dkm_accounts'), limit(100)));
+          for (const d of allAccSnap.docs) {
+            const accData = d.data();
+            if (accData.uid === targetUid || accData.googleUid === targetUid) {
+              await deleteDoc(d.ref);
+            }
+          }
+        } catch (e) {
+          handleFirestoreError(e, OperationType.DELETE, 'dkm_accounts');
+        }
       }
     }
 
@@ -597,15 +678,17 @@ export const deleteCloudMosqueAccount = async (
       }
     }
 
-    // 5. Clear active session if current account was deleted
-    if (isDeletingCurrent) {
-      try {
-        if (localStorage.getItem(MOSQUE_CLOUD_ID_KEY) === targetUid) {
-          localStorage.removeItem(MOSQUE_CLOUD_ID_KEY);
-        }
-      } catch {
-        // ignore
+    // 5. Always clear MOSQUE_CLOUD_ID_KEY if it matches the deleted targetUid
+    try {
+      if (localStorage.getItem(MOSQUE_CLOUD_ID_KEY) === targetUid) {
+        localStorage.removeItem(MOSQUE_CLOUD_ID_KEY);
       }
+    } catch {
+      // ignore
+    }
+
+    // 6. Clear active session if current account was deleted
+    if (isDeletingCurrent) {
       try {
         await signOut(auth);
       } catch {
@@ -775,11 +858,22 @@ export const loginWithEmail = async (email: string, pass: string) => {
     if (accData) {
       // Case A: Password is stored in dkm_accounts and matches
       if (accData.password && accData.password === pass) {
-        await setDoc(
-          accRef,
-          { uid: resolvedUid, lastLoginAt: new Date().toISOString() },
-          { merge: true }
-        );
+        const lastLoginMs = accData.lastLoginAt ? Date.parse(accData.lastLoginAt) : 0;
+        const needsSync =
+          accData.uid !== resolvedUid ||
+          !Number.isFinite(lastLoginMs) ||
+          Date.now() - lastLoginMs > 12 * 60 * 60 * 1000;
+        if (needsSync && !isFirestoreQuotaExhausted()) {
+          try {
+            await setDoc(
+              accRef,
+              { uid: resolvedUid, lastLoginAt: new Date().toISOString() },
+              { merge: true }
+            );
+          } catch (syncErr) {
+            if (isQuotaError(syncErr)) markFirestoreQuotaExceeded();
+          }
+        }
         const userObj = {
           uid: resolvedUid,
           email: cleanEmail,
@@ -934,6 +1028,9 @@ export const loginWithEmail = async (email: string, pass: string) => {
       error: `Akun dengan email "${cleanEmail}" belum terdaftar di Cloud. Pastikan penulisan email sama dengan di perangkat lain, atau buat akun baru di tab "Buat Akun Baru".`,
     };
   } catch (firestoreErr) {
+    if (isQuotaError(firestoreErr)) {
+      markFirestoreQuotaExceeded();
+    }
     console.warn('Firestore dkm_accounts read error:', firestoreErr);
     // Offline fallback ONLY if user already logged in locally on this device with matching password
     const localUsers = getStoredLocalUsers();
@@ -972,19 +1069,32 @@ export const loginWithGoogle = async () => {
         const resolved = await resolveCanonicalUidForEmail(cleanEmail, userCredential.user.uid);
         canonicalUid = resolved.uid;
 
-        await setDoc(
-          accRef,
-          {
-            uid: canonicalUid,
-            email: cleanEmail,
-            googleUid: userCredential.user.uid,
-            authProvider: resolved.accData?.authProvider || 'google',
-            displayName: userCredential.user.displayName || cleanEmail.split('@')[0],
-            lastLoginAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
+        const lastLoginMs = resolved.accData?.lastLoginAt
+          ? Date.parse(resolved.accData.lastLoginAt)
+          : 0;
+        const needsWrite =
+          !resolved.accData ||
+          resolved.accData.uid !== canonicalUid ||
+          resolved.accData.googleUid !== userCredential.user.uid ||
+          !Number.isFinite(lastLoginMs) ||
+          Date.now() - lastLoginMs > 12 * 60 * 60 * 1000;
+
+        if (needsWrite && !isFirestoreQuotaExhausted()) {
+          await setDoc(
+            accRef,
+            {
+              uid: canonicalUid,
+              email: cleanEmail,
+              googleUid: userCredential.user.uid,
+              authProvider: resolved.accData?.authProvider || 'google',
+              displayName: userCredential.user.displayName || cleanEmail.split('@')[0],
+              lastLoginAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+        }
       } catch (e) {
+        if (isQuotaError(e)) markFirestoreQuotaExceeded();
         console.warn('Syncing Google user to dkm_accounts notice:', e);
       }
     }
@@ -1114,7 +1224,7 @@ export const recoverOrActivateAccount = async (email: string, initialPass?: stri
   return userObj;
 };
 
-export const subscribeAuth = (callback: (user: any | null) => void) => {
+export const subscribeAuth = (callback: (user: any | null, ready?: boolean) => void) => {
   const syncCanonicalUser = async (email: string, fallbackUid: string, displayName?: string | null) => {
     const cleanEmail = email.trim().toLowerCase();
     try {
@@ -1129,7 +1239,7 @@ export const subscribeAuth = (callback: (user: any | null) => void) => {
         displayName: displayName || cleanEmail.split('@')[0],
       };
       localStorage.setItem(CURRENT_LOCAL_USER_KEY, JSON.stringify(userObj));
-      callback(userObj);
+      callback(userObj, true);
     } catch {
       // ignore offline error
     }
@@ -1141,11 +1251,11 @@ export const subscribeAuth = (callback: (user: any | null) => void) => {
       const cleanEmail = fbUser.email.toLowerCase();
       // If a different email was explicitly signed in via dkm_accounts, keep the explicit session
       if (storedUser && storedUser.email && storedUser.email.toLowerCase() !== cleanEmail) {
-        callback(storedUser);
+        callback(storedUser, true);
         return;
       }
       if (storedUser && storedUser.email?.toLowerCase() === cleanEmail && storedUser.uid) {
-        callback(storedUser);
+        callback(storedUser, true);
         syncCanonicalUser(cleanEmail, storedUser.uid, fbUser.displayName);
       } else {
         // Resolve canonical UID BEFORE first callback so a new device never subscribes/seeds onto a wrong UID
@@ -1162,10 +1272,10 @@ export const subscribeAuth = (callback: (user: any | null) => void) => {
           displayName: fbUser.displayName || cleanEmail.split('@')[0],
         };
         localStorage.setItem(CURRENT_LOCAL_USER_KEY, JSON.stringify(userObj));
-        callback(userObj);
+        callback(userObj, true);
       }
     } else {
-      callback(storedUser);
+      callback(storedUser, true);
       if (storedUser?.email) {
         syncCanonicalUser(storedUser.email, storedUser.uid, storedUser.displayName);
       }
@@ -1174,7 +1284,7 @@ export const subscribeAuth = (callback: (user: any | null) => void) => {
 
   const handleCustomAuthEvent = () => {
     const storedUser = getStoredCurrentLocalUser();
-    callback(storedUser);
+    callback(storedUser, true);
   };
 
   window.addEventListener('dkm_auth_state_changed', handleCustomAuthEvent);
@@ -1187,6 +1297,14 @@ export const subscribeAuth = (callback: (user: any | null) => void) => {
 
 // Persistent Mosque Public Cloud ID for Barcode Sharing
 const MOSQUE_CLOUD_ID_KEY = 'dkm_mosque_cloud_public_id_v1';
+
+export const getExistingMosquePublicId = (): string | null => {
+  try {
+    return localStorage.getItem(MOSQUE_CLOUD_ID_KEY);
+  } catch {
+    return null;
+  }
+};
 
 export const getOrCreateMosquePublicId = (): string => {
   try {
@@ -1244,7 +1362,7 @@ export const fetchCloudDataOnce = async (userId: string): Promise<CloudSyncPaylo
     results.push({ source: 'settings', settingsExists: false });
   }
 
-  const trxSnap = await getDocs(collection(db, 'users', userId, 'transactions'));
+  const trxSnap = await getDocs(query(collection(db, 'users', userId, 'transactions'), limit(500)));
   const trxs: Transaction[] = [];
   trxSnap.forEach((docSnap) => {
     trxs.push({ id: docSnap.id, ...docSnap.data() } as Transaction);
@@ -1299,8 +1417,8 @@ export const subscribeFirestoreData = (
     }
   );
 
-  // Listen to Transactions Collection
-  const transactionsColl = collection(db, 'users', userId, 'transactions');
+  // Listen to Transactions Collection (bounded)
+  const transactionsColl = query(collection(db, 'users', userId, 'transactions'), limit(500));
   const unsubscribeTransactions = onSnapshot(
     transactionsColl,
     (querySnap) => {
@@ -1355,6 +1473,9 @@ export interface FirestoreErrorInfo {
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  if (isQuotaError(error)) {
+    markFirestoreQuotaExceeded();
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -1374,6 +1495,21 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   console.warn('Firestore Operation Notice:', JSON.stringify(errInfo));
   return errInfo;
 }
+
+const formatWriteError = (e: unknown): { ok: false; error: string; isQuotaExceeded?: boolean } => {
+  if (isQuotaError(e)) {
+    markFirestoreQuotaExceeded();
+    return {
+      ok: false,
+      isQuotaExceeded: true,
+      error: 'Kuota tulis harian Cloud Firestore habis (reset tengah malam waktu Pasifik). Data tetap aman tersimpan di perangkat.',
+    };
+  }
+  return {
+    ok: false,
+    error: e instanceof Error ? e.message : String(e),
+  };
+};
 
 // Recursively strip undefined properties because Firestore rejects `undefined` field values
 function stripUndefined<T>(value: T): T {
@@ -1408,27 +1544,41 @@ export const saveSettingsToFirestore = async (
     businessRecords?: BusinessRecord[];
     landTenants?: LandTenant[];
   }
-): Promise<{ ok: boolean; error?: string }> => {
+): Promise<{ ok: boolean; error?: string; isQuotaExceeded?: boolean }> => {
   if (!userId) return { ok: false, error: 'Missing userId' };
+  const cleanFields = stripUndefined(settings);
+  if (Object.keys(cleanFields).length === 0) return { ok: true };
+  if (isFirestoreQuotaExhausted()) {
+    return {
+      ok: false,
+      isQuotaExceeded: true,
+      error: 'Kuota tulis harian Cloud Firestore sedang penuh. Data tetap tersimpan di perangkat.',
+    };
+  }
   const path = `users/${userId}/settings/config`;
   try {
     const settingsRef = doc(db, 'users', userId, 'settings', 'config');
-    const cleanPayload = stripUndefined({ ...settings, updatedAt: new Date().toISOString() });
-    await setDoc(settingsRef, cleanPayload, { merge: true });
-    await setDoc(doc(db, 'users', userId), { updatedAt: new Date().toISOString() }, { merge: true });
+    await setDoc(settingsRef, { ...cleanFields, updatedAt: new Date().toISOString() }, { merge: true });
     return { ok: true };
   } catch (e: any) {
     handleFirestoreError(e, OperationType.WRITE, path);
-    return { ok: false, error: e?.message || String(e) };
+    return formatWriteError(e);
   }
 };
 
-// Save individual or all transactions to Firestore
+// Save individual transaction to Firestore
 export const saveTransactionToFirestore = async (
   userId: string,
   trx: Transaction
-): Promise<{ ok: boolean; error?: string }> => {
+): Promise<{ ok: boolean; error?: string; isQuotaExceeded?: boolean }> => {
   if (!userId) return { ok: false, error: 'Missing userId' };
+  if (isFirestoreQuotaExhausted()) {
+    return {
+      ok: false,
+      isQuotaExceeded: true,
+      error: 'Kuota tulis harian Cloud Firestore sedang penuh. Data tetap tersimpan di perangkat.',
+    };
+  }
   const path = `users/${userId}/transactions/${trx.id}`;
   try {
     const docRef = doc(db, 'users', userId, 'transactions', trx.id);
@@ -1437,24 +1587,47 @@ export const saveTransactionToFirestore = async (
     return { ok: true };
   } catch (e: any) {
     handleFirestoreError(e, OperationType.WRITE, path);
-    return { ok: false, error: e?.message || String(e) };
+    return formatWriteError(e);
   }
 };
 
-export const deleteTransactionFromFirestore = async (userId: string, trxId: string) => {
-  if (!userId) return;
+export const deleteTransactionFromFirestore = async (
+  userId: string,
+  trxId: string
+): Promise<{ ok: boolean; error?: string; isQuotaExceeded?: boolean }> => {
+  if (!userId) return { ok: false, error: 'Missing userId' };
+  if (isFirestoreQuotaExhausted()) {
+    return {
+      ok: false,
+      isQuotaExceeded: true,
+      error: 'Kuota tulis harian Cloud Firestore sedang penuh. Perubahan tersimpan di perangkat.',
+    };
+  }
   const path = `users/${userId}/transactions/${trxId}`;
   try {
     const docRef = doc(db, 'users', userId, 'transactions', trxId);
     await deleteDoc(docRef);
-  } catch (e) {
+    return { ok: true };
+  } catch (e: any) {
     handleFirestoreError(e, OperationType.DELETE, path);
+    return formatWriteError(e);
   }
 };
 
 // Batch upload all transactions to Firestore (for Initial Sync or Import Backup)
-export const bulkSaveTransactionsToFirestore = async (userId: string, transactions: Transaction[]) => {
-  if (!userId) return;
+export const bulkSaveTransactionsToFirestore = async (
+  userId: string,
+  transactions: Transaction[]
+): Promise<{ ok: boolean; error?: string; isQuotaExceeded?: boolean }> => {
+  if (!userId) return { ok: false, error: 'Missing userId' };
+  if (transactions.length === 0) return { ok: true };
+  if (isFirestoreQuotaExhausted()) {
+    return {
+      ok: false,
+      isQuotaExceeded: true,
+      error: 'Kuota tulis harian Cloud Firestore sedang penuh. Data tetap tersimpan di perangkat.',
+    };
+  }
   const path = `users/${userId}/transactions`;
   try {
     // Write in chunks of 400 (Firestore batch limit is 500)
@@ -1468,7 +1641,9 @@ export const bulkSaveTransactionsToFirestore = async (userId: string, transactio
       });
       await batch.commit();
     }
-  } catch (e) {
+    return { ok: true };
+  } catch (e: any) {
     handleFirestoreError(e, OperationType.WRITE, path);
+    return formatWriteError(e);
   }
 };

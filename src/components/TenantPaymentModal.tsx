@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, DollarSign, Calendar, CreditCard, ShieldCheck, CheckCircle2, UserCheck, MapPin, Tag, Percent } from 'lucide-react';
 import { LandTenant, MosqueProfile, PaymentMethod, FundCategory } from '../types';
 
@@ -51,30 +51,42 @@ export const TenantPaymentModal: React.FC<TenantPaymentModalProps> = ({
   const [petugas, setPetugas] = useState<string>('');
   const [autoPushToKas, setAutoPushToKas] = useState<boolean>(true);
 
+  const prevOpenRef = useRef(false);
+  const prevTenantIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (tenant) {
-      const rawTarif = tenant.tarifSewa || 0;
-      setNominalAsli(rawTarif || '');
-      setNominal(rawTarif || '');
-      setStatusBayar('lunas');
-      setTanggal(new Date().toISOString().split('T')[0]);
-
-      const currMonthName = new Date().toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
-      const currentPeriode =
-        tenant.tipePeriode === 'bulanan'
-          ? `Bulan ${currMonthName}`
-          : tenant.tipePeriode === 'tahunan'
-          ? `Tahun ${new Date().getFullYear()} - ${new Date().getFullYear() + 1}`
-          : `Periode Musiman ${currMonthName}`;
-
-      setPeriode(currentPeriode);
-      setPosDanaTujuan(tenant.posDanaTujuan || 'Kas Operasional');
-      setMetodePembayaran(metodePembayaranList[0] || 'Transfer Bank');
-      
-      setKeterangan(`Penerimaan Sewa ${tenant.namaLahan} - ${tenant.namaPenyewa}`);
-      setPetugas(mosqueProfile.bendaharaDKM || 'Pengurus Aset Wakaf DKM');
-      setAutoPushToKas(true);
+    const justOpened = isOpen && !prevOpenRef.current;
+    prevOpenRef.current = isOpen;
+    if (!isOpen || !tenant) {
+      if (!isOpen) prevTenantIdRef.current = null;
+      return;
     }
+    if (!justOpened && tenant.id === prevTenantIdRef.current) {
+      return;
+    }
+    prevTenantIdRef.current = tenant.id;
+
+    const rawTarif = tenant.tarifSewa || 0;
+    setNominalAsli(rawTarif || '');
+    setNominal(rawTarif || '');
+    setStatusBayar('lunas');
+    setTanggal(new Date().toISOString().split('T')[0]);
+
+    const currMonthName = new Date().toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+    const currentPeriode =
+      tenant.tipePeriode === 'bulanan'
+        ? `Bulan ${currMonthName}`
+        : tenant.tipePeriode === 'tahunan'
+        ? `Tahun ${new Date().getFullYear()} - ${new Date().getFullYear() + 1}`
+        : `Periode Musiman ${currMonthName}`;
+
+    setPeriode(currentPeriode);
+    setPosDanaTujuan(tenant.posDanaTujuan || 'Kas Operasional');
+    setMetodePembayaran(metodePembayaranList[0] || 'Transfer Bank');
+
+    setKeterangan(`Penerimaan Sewa ${tenant.namaLahan} - ${tenant.namaPenyewa}`);
+    setPetugas(mosqueProfile.bendaharaDKM || 'Pengurus Aset Wakaf DKM');
+    setAutoPushToKas(true);
   }, [tenant, mosqueProfile, metodePembayaranList, isOpen]);
 
   if (!isOpen || !tenant) return null;

@@ -1,4 +1,60 @@
 /**
+ * Compresses an image data URL on the client-side to a manageable base64 string
+ * to prevent storage bloat and Firestore document size limit issues.
+ */
+export async function compressDataUrl(
+  dataUrl: string,
+  maxWidth = 360,
+  maxHeight = 360,
+  quality = 0.75
+): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+    return dataUrl;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(dataUrl);
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > height) {
+        if (width > maxWidth) {
+          height = Math.round((height * maxWidth) / width);
+          width = maxWidth;
+        }
+      } else {
+        if (height > maxHeight) {
+          width = Math.round((width * maxHeight) / height);
+          height = maxHeight;
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+
+      try {
+        const compressed = canvas.toDataURL('image/jpeg', quality);
+        resolve(compressed.length < dataUrl.length ? compressed : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.src = dataUrl;
+  });
+}
+
+/**
  * Compresses an uploaded image file on the client-side to a manageable base64 string
  * to prevent storage bloat and Firestore document size limit issues.
  */
@@ -52,7 +108,6 @@ export async function compressImageFile(
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
-        // Try webp first for maximum compression efficiency, fall back to jpeg
         let dataUrl: string;
         try {
           dataUrl = canvas.toDataURL('image/jpeg', quality);

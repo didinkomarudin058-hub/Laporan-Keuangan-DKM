@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Building2,
   Save,
@@ -113,8 +113,14 @@ export const MosqueSettingsTab: React.FC<MosqueSettingsTabProps> = ({
   const [editingItemName, setEditingItemName] = useState<string | null>(null);
   const [editInputValue, setEditInputValue] = useState('');
 
+  const lastPropProfileJsonRef = useRef<string>(JSON.stringify(mosqueProfile));
+
   useEffect(() => {
-    setProfile({ ...mosqueProfile });
+    const nextJson = JSON.stringify(mosqueProfile);
+    if (nextJson !== lastPropProfileJsonRef.current) {
+      lastPropProfileJsonRef.current = nextJson;
+      setProfile({ ...mosqueProfile });
+    }
   }, [mosqueProfile]);
 
   useEffect(() => {
@@ -133,7 +139,7 @@ export const MosqueSettingsTab: React.FC<MosqueSettingsTabProps> = ({
     }
 
     try {
-      const compressed = await compressImageFile(file, 400, 400, 0.8);
+      const compressed = await compressImageFile(file, 240, 240, 0.72);
       setProfile((prev) => ({ ...prev, logoUrl: compressed }));
     } catch {
       const reader = new FileReader();

@@ -41,11 +41,25 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [previewModalOpen, setPreviewModalOpen] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const prevOpenRef = useRef(false);
+  const prevEditIdRef = useRef<string | null>(null);
 
   const currentCategoryList = jenis === 'pemasukan' ? categoriesPemasukan : categoriesPengeluaran;
 
-  // Sync state when editing vs adding new
+  // Sync state only when modal opens or editing target changes
   useEffect(() => {
+    const justOpened = isOpen && !prevOpenRef.current;
+    prevOpenRef.current = isOpen;
+    if (!isOpen) {
+      prevEditIdRef.current = null;
+      return;
+    }
+    const nextEditId = editingTransaction?.id ?? null;
+    if (!justOpened && nextEditId === prevEditIdRef.current) {
+      return;
+    }
+    prevEditIdRef.current = nextEditId;
+
     if (editingTransaction) {
       setJenis(editingTransaction.jenis);
       setDanaKat(editingTransaction.danaKat);

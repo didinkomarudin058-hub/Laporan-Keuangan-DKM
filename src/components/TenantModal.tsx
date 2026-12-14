@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, UserCheck, MapPin, DollarSign, Phone, Percent, Tag, Building2, Wallet } from 'lucide-react';
 import { LandTenant, MosqueBusinessUnit, FundCategory } from '../types';
 
@@ -65,7 +65,22 @@ export const TenantModal: React.FC<TenantModalProps> = ({
     catatan: '',
   });
 
+  const prevOpenRef = useRef(false);
+  const prevEditIdRef = useRef<string | null>(null);
+
   useEffect(() => {
+    const justOpened = isOpen && !prevOpenRef.current;
+    prevOpenRef.current = isOpen;
+    if (!isOpen) {
+      prevEditIdRef.current = null;
+      return;
+    }
+    const nextEditId = editingTenant?.id ?? null;
+    if (!justOpened && nextEditId === prevEditIdRef.current) {
+      return;
+    }
+    prevEditIdRef.current = nextEditId;
+
     if (editingTenant) {
       setFormData({
         unitId: editingTenant.unitId || 'UNIT-SEWA',
