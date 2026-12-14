@@ -283,9 +283,16 @@ export const resolveCanonicalUidForEmail = async (
   let chosenUid = accData?.uid || candidateUid || defaultUid;
 
   if (best && best.score > 0) {
-    // Prefer the candidate with the highest real data score
+    // Only switch away from accData.uid if accData.uid is missing or contains only demo/empty data
     const storedScore = scores.find((s) => s.uid === accData?.uid);
-    if (!accData?.uid || !storedScore || best.score > storedScore.score) {
+    const storedHasRealData = Boolean(
+      storedScore &&
+        (storedScore.hasCustomProfile ||
+          storedScore.nonDemoTrxCount > 0 ||
+          storedScore.nonDemoTenantCount > 0 ||
+          storedScore.nonDemoBusinessCount > 0)
+    );
+    if (!accData?.uid || !storedScore || (!storedHasRealData && best.score > storedScore.score)) {
       chosenUid = best.uid;
       // Heal dkm_accounts if it was pointing to an empty/demo UID while real data sits on another UID
       if (accData && accData.uid !== chosenUid && (best.hasCustomProfile || best.nonDemoTrxCount > 0 || best.nonDemoTenantCount > 0 || best.nonDemoBusinessCount > 0)) {
@@ -1198,6 +1205,8 @@ export const getOrCreateMosquePublicId = (): string => {
 export interface CloudSyncPayload {
   source: 'settings' | 'transactions';
   settingsExists?: boolean;
+  fromCache?: boolean;
+  hasPendingWrites?: boolean;
   mosqueProfile?: MosqueProfile;
   transactions?: Transaction[];
   categoriesPemasukan?: string[];
@@ -1258,11 +1267,14 @@ export const subscribeFirestoreData = (
   const unsubscribeSettings = onSnapshot(
     settingsRef,
     (docSnap) => {
+      const { fromCache, hasPendingWrites } = docSnap.metadata;
       if (docSnap.exists()) {
         const data = docSnap.data();
         onDataUpdate({
           source: 'settings',
           settingsExists: true,
+          fromCache,
+          hasPendingWrites,
           mosqueProfile: data.mosqueProfile,
           categoriesPemasukan: data.categoriesPemasukan,
           categoriesPengeluaran: data.categoriesPengeluaran,
@@ -1277,6 +1289,8 @@ export const subscribeFirestoreData = (
         onDataUpdate({
           source: 'settings',
           settingsExists: false,
+          fromCache,
+          hasPendingWrites,
         });
       }
     },
@@ -1299,6 +1313,8 @@ export const subscribeFirestoreData = (
       onDataUpdate({
         source: 'transactions',
         transactions: trxs,
+        fromCache: querySnap.metadata.fromCache,
+        hasPendingWrites: querySnap.metadata.hasPendingWrites,
       });
     },
     (err) => {
@@ -1359,6 +1375,25 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   return errInfo;
 }
 
+// Recursively strip undefined properties because Firestore rejects `undefined` field values
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    Object.entries(value as Record<string, any>).forEach(([k, v]) => {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v);
+      }
+    });
+    return out as T;
+  }
+  return value;
+}
+
 // Save Profile, Categories, Business Data & Land Tenants to Firestore
 export const saveSettingsToFirestore = async (
   userId: string,
@@ -1373,27 +1408,36 @@ export const saveSettingsToFirestore = async (
     businessRecords?: BusinessRecord[];
     landTenants?: LandTenant[];
   }
-) => {
-  if (!userId) return;
+): Promise<{ ok: boolean; error?: string }> => {
+  if (!userId) return { ok: false, error: 'Missing userId' };
   const path = `users/${userId}/settings/config`;
   try {
     const settingsRef = doc(db, 'users', userId, 'settings', 'config');
-    await setDoc(settingsRef, { ...settings, updatedAt: new Date().toISOString() }, { merge: true });
+    const cleanPayload = stripUndefined({ ...settings, updatedAt: new Date().toISOString() });
+    await setDoc(settingsRef, cleanPayload, { merge: true });
     await setDoc(doc(db, 'users', userId), { updatedAt: new Date().toISOString() }, { merge: true });
-  } catch (e) {
+    return { ok: true };
+  } catch (e: any) {
     handleFirestoreError(e, OperationType.WRITE, path);
+    return { ok: false, error: e?.message || String(e) };
   }
 };
 
 // Save individual or all transactions to Firestore
-export const saveTransactionToFirestore = async (userId: string, trx: Transaction) => {
-  if (!userId) return;
+export const saveTransactionToFirestore = async (
+  userId: string,
+  trx: Transaction
+): Promise<{ ok: boolean; error?: string }> => {
+  if (!userId) return { ok: false, error: 'Missing userId' };
   const path = `users/${userId}/transactions/${trx.id}`;
   try {
     const docRef = doc(db, 'users', userId, 'transactions', trx.id);
-    await setDoc(docRef, trx);
-  } catch (e) {
+    const cleanTrx = stripUndefined(trx);
+    await setDoc(docRef, cleanTrx);
+    return { ok: true };
+  } catch (e: any) {
     handleFirestoreError(e, OperationType.WRITE, path);
+    return { ok: false, error: e?.message || String(e) };
   }
 };
 
@@ -1420,7 +1464,7 @@ export const bulkSaveTransactionsToFirestore = async (userId: string, transactio
       const batch = writeBatch(db);
       chunk.forEach((trx) => {
         const docRef = doc(db, 'users', userId, 'transactions', trx.id);
-        batch.set(docRef, trx);
+        batch.set(docRef, stripUndefined(trx));
       });
       await batch.commit();
     }

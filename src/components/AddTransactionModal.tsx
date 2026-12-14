@@ -113,21 +113,20 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       return;
     }
 
-    onSave(
-      {
-        tanggal,
-        jenis,
-        danaKat: danaKat || posDanaList[0] || 'Kas Operasional',
-        kategori: kategori || (jenis === 'pemasukan' ? 'Infaq Kotak Jumat' : 'Kebersihan & Perlengkapan'),
-        keterangan,
-        jumlah: Number(jumlah),
-        donatur: donatur.trim() ? donatur.trim() : undefined,
-        metodePembayaran: metodePembayaran || 'Tunai',
-        buktiUrl: buktiUrl || undefined,
-        statusVerification: 'Terverifikasi',
-      },
-      editingTransaction?.id
-    );
+    const payload: Omit<Transaction, 'id'> = {
+      tanggal,
+      jenis,
+      danaKat: danaKat || posDanaList[0] || 'Kas Operasional',
+      kategori: kategori || (jenis === 'pemasukan' ? 'Infaq Kotak Jumat' : 'Kebersihan & Perlengkapan'),
+      keterangan,
+      jumlah: Number(jumlah),
+      metodePembayaran: metodePembayaran || 'Tunai',
+      statusVerification: 'Terverifikasi',
+    };
+    if (donatur.trim()) payload.donatur = donatur.trim();
+    if (buktiUrl) payload.buktiUrl = buktiUrl;
+
+    onSave(payload, editingTransaction?.id);
 
     onClose();
   };

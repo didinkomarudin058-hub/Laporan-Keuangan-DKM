@@ -22,6 +22,7 @@ import {
 import { User } from 'firebase/auth';
 import { MosqueProfile, TransactionType } from '../types';
 import { AuthAccountTab } from './AuthAccountTab';
+import { compressImageFile } from '../lib/imageUtils';
 
 export interface MosqueSettingsTabProps {
   mosqueProfile: MosqueProfile;
@@ -122,26 +123,31 @@ export const MosqueSettingsTab: React.FC<MosqueSettingsTabProps> = ({
     }
   }, [defaultSubTab]);
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 3 * 1024 * 1024) {
-      alert('Ukuran file logo maksimal 3 MB.');
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Ukuran file logo maksimal 5 MB.');
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (reader.result) {
-        setProfile((prev) => ({ ...prev, logoUrl: reader.result as string }));
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageFile(file, 400, 400, 0.8);
+      setProfile((prev) => ({ ...prev, logoUrl: compressed }));
+    } catch {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (reader.result) {
+          setProfile((prev) => ({ ...prev, logoUrl: reader.result as string }));
+        }
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const handleRemoveLogo = () => {
-    setProfile((prev) => ({ ...prev, logoUrl: undefined }));
+    setProfile((prev) => ({ ...prev, logoUrl: '' }));
   };
 
   const handleProfileSubmit = (e: React.FormEvent) => {

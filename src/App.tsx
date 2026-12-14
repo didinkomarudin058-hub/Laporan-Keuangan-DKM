@@ -346,7 +346,7 @@ export default function App() {
               setMetodePembayaranList(data.metodePembayaranList);
               localStorage.setItem(STORAGE_KEY_METODE_PEMBAYARAN, JSON.stringify(data.metodePembayaranList));
             }
-            if (data.businessUnits !== undefined && Array.isArray(data.businessUnits) && data.businessUnits.length > 0) {
+            if (data.businessUnits !== undefined && Array.isArray(data.businessUnits)) {
               setBusinessUnits(data.businessUnits);
               localStorage.setItem(STORAGE_KEY_BUSINESS_UNITS, JSON.stringify(data.businessUnits));
             }
@@ -358,8 +358,8 @@ export default function App() {
               setLandTenants(data.landTenants);
               localStorage.setItem(STORAGE_KEY_LAND_TENANTS, JSON.stringify(data.landTenants));
             }
-          } else if (!hasSeededSettings) {
-            // Brand new cloud account: seed initial/local settings once
+          } else if (!data.fromCache && !hasSeededSettings) {
+            // Brand new cloud account (confirmed from server): seed initial/local settings once
             hasSeededSettings = true;
             try {
               const savedProfile = localStorage.getItem(STORAGE_KEY_PROFILE);
@@ -383,8 +383,8 @@ export default function App() {
           if (data.transactions.length > 0) {
             setTransactions(data.transactions);
             localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(data.transactions));
-          } else if (settingsKnownExists === false && !hasSeededTransactions) {
-            // Only upload local transactions if this is confirmed to be a brand-new empty cloud account
+          } else if (settingsKnownExists === false && !data.fromCache && !hasSeededTransactions) {
+            // Only upload local transactions if this is confirmed from server to be a brand-new empty cloud account
             hasSeededTransactions = true;
             const saved = localStorage.getItem(STORAGE_KEY_TRANSACTIONS);
             if (saved) {
@@ -397,8 +397,8 @@ export default function App() {
                 console.error(e);
               }
             }
-          } else if (settingsKnownExists === true) {
-            // Cloud settings exist and cloud transactions are genuinely empty
+          } else if (settingsKnownExists === true && !data.fromCache) {
+            // Cloud settings exist on server and cloud transactions are genuinely empty
             setTransactions([]);
             localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify([]));
           }
@@ -585,7 +585,7 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 2500);
   };
 
-  const handleSaveTransaction = (
+  const handleSaveTransaction = async (
     trxData: Omit<Transaction, 'id'>,
     editId?: string
   ) => {
@@ -597,9 +597,13 @@ export default function App() {
         localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(next));
         return next;
       });
-      saveTransactionToFirestore(syncId, updatedTrx);
-      setToastMessage('Transaksi berhasil diperbarui!');
-      setTimeout(() => setToastMessage(null), 2500);
+      const res = await saveTransactionToFirestore(syncId, updatedTrx);
+      setToastMessage(
+        res.ok
+          ? 'Transaksi berhasil diperbarui!'
+          : 'Tersimpan lokal, namun gagal sinkron ke Cloud: ' + (res.error || '')
+      );
+      setTimeout(() => setToastMessage(null), 3000);
     } else {
       const newId = `TRX-${new Date().getFullYear()}${String(
         new Date().getMonth() + 1
@@ -613,17 +617,26 @@ export default function App() {
         localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(next));
         return next;
       });
-      saveTransactionToFirestore(syncId, newTrx);
-      setToastMessage('Transaksi baru berhasil dicatat & disimpan!');
-      setTimeout(() => setToastMessage(null), 2500);
+      const res = await saveTransactionToFirestore(syncId, newTrx);
+      setToastMessage(
+        res.ok
+          ? 'Transaksi baru berhasil dicatat & disimpan!'
+          : 'Tersimpan lokal, namun gagal sinkron ke Cloud: ' + (res.error || '')
+      );
+      setTimeout(() => setToastMessage(null), 3000);
     }
   };
 
   // Profile Handler
-  const handleSaveProfile = (updatedProfile: MosqueProfile) => {
+  const handleSaveProfile = async (updatedProfile: MosqueProfile) => {
     setMosqueProfile(updatedProfile);
+    localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(updatedProfile));
     const syncId = currentUser?.uid || getOrCreateMosquePublicId();
-    saveSettingsToFirestore(syncId, { mosqueProfile: updatedProfile });
+    const res = await saveSettingsToFirestore(syncId, { mosqueProfile: updatedProfile });
+    if (!res.ok) {
+      setToastMessage('Profil tersimpan lokal, gagal sinkron ke Cloud: ' + (res.error || ''));
+      setTimeout(() => setToastMessage(null), 3500);
+    }
   };
 
   // Category Handlers
@@ -666,17 +679,23 @@ export default function App() {
       setCategoriesPengeluaran(updatedPengeluaran);
     }
 
-    setTransactions((prev) =>
-      prev.map((t) =>
-        t.jenis === type && t.kategori === oldName ? { ...t, kategori: newName } : t
-      )
+    const updatedTransactions = transactions.map((t) =>
+      t.jenis === type && t.kategori === oldName ? { ...t, kategori: newName } : t
     );
+    setTransactions(updatedTransactions);
+    localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(updatedTransactions));
 
     const syncId = currentUser?.uid || getOrCreateMosquePublicId();
     saveSettingsToFirestore(syncId, {
       categoriesPemasukan: updatedPemasukan,
       categoriesPengeluaran: updatedPengeluaran,
     });
+    const affected = updatedTransactions.filter(
+      (t) => t.jenis === type && t.kategori === newName
+    );
+    if (affected.length > 0) {
+      bulkSaveTransactionsToFirestore(syncId, affected);
+    }
   };
 
   const handleDeleteCategory = (type: TransactionType, name: string) => {
@@ -774,11 +793,17 @@ export default function App() {
   const handleEditPosDana = (oldName: string, newName: string) => {
     const updated = posDanaList.map((f) => (f === oldName ? newName : f));
     setPosDanaList(updated);
-    setTransactions((prev) =>
-      prev.map((t) => (t.danaKat === oldName ? { ...t, danaKat: newName } : t))
+    const updatedTransactions = transactions.map((t) =>
+      t.danaKat === oldName ? { ...t, danaKat: newName } : t
     );
+    setTransactions(updatedTransactions);
+    localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(updatedTransactions));
     const syncId = currentUser?.uid || getOrCreateMosquePublicId();
     saveSettingsToFirestore(syncId, { posDanaList: updated });
+    const affected = updatedTransactions.filter((t) => t.danaKat === newName);
+    if (affected.length > 0) {
+      bulkSaveTransactionsToFirestore(syncId, affected);
+    }
   };
 
   const handleDeletePosDana = (name: string) => {
@@ -801,11 +826,17 @@ export default function App() {
   const handleEditMetodePembayaran = (oldName: string, newName: string) => {
     const updated = metodePembayaranList.map((m) => (m === oldName ? newName : m));
     setMetodePembayaranList(updated);
-    setTransactions((prev) =>
-      prev.map((t) => (t.metodePembayaran === oldName ? { ...t, metodePembayaran: newName } : t))
+    const updatedTransactions = transactions.map((t) =>
+      t.metodePembayaran === oldName ? { ...t, metodePembayaran: newName } : t
     );
+    setTransactions(updatedTransactions);
+    localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(updatedTransactions));
     const syncId = currentUser?.uid || getOrCreateMosquePublicId();
     saveSettingsToFirestore(syncId, { metodePembayaranList: updated });
+    const affected = updatedTransactions.filter((t) => t.metodePembayaran === newName);
+    if (affected.length > 0) {
+      bulkSaveTransactionsToFirestore(syncId, affected);
+    }
   };
 
   const handleDeleteMetodePembayaran = (name: string) => {
@@ -891,7 +922,7 @@ export default function App() {
       id: recordId,
       unitNama: unitName,
       statusSetor: createdTrxId ? 'sudah_masuk_kas' : 'belum_disetor',
-      transactionIdLinked: createdTrxId,
+      ...(createdTrxId ? { transactionIdLinked: createdTrxId } : {}),
     };
 
     const updatedRecords = [newRecord, ...businessRecords];
@@ -1010,7 +1041,7 @@ export default function App() {
   };
 
   const handleEditTenant = async (id: string, tenantData: Omit<LandTenant, 'id'>) => {
-    const updated = landTenants.map((t) => (t.id === id ? { ...tenantData, id } : t));
+    const updated = landTenants.map((t) => (t.id === id ? { ...t, ...tenantData, id } : t));
     setLandTenants(updated);
     localStorage.setItem(STORAGE_KEY_LAND_TENANTS, JSON.stringify(updated));
     const syncId = currentUser?.uid || getOrCreateMosquePublicId();
@@ -1110,7 +1141,7 @@ export default function App() {
       posDanaTujuan: payment.posDanaTujuan as FundCategory,
       metodePembayaran: payment.metodePembayaran as any,
       statusSetor: createdTrxId ? 'sudah_masuk_kas' : 'belum_disetor',
-      transactionIdLinked: createdTrxId,
+      ...(createdTrxId ? { transactionIdLinked: createdTrxId } : {}),
       keterangan: `Sewa Lahan: ${tenant.namaPenyewa} (${tenant.namaLahan})${payment.keterangan ? ` - ${payment.keterangan}` : ''}`,
       petugas: payment.petugas || mosqueProfile.bendaharaDKM || 'Sie Aset DKM',
     };
@@ -1136,10 +1167,10 @@ export default function App() {
       nominalSetorKas: nominalSetorKas,
       metodePembayaran: payment.metodePembayaran,
       posDanaTujuan: payment.posDanaTujuan,
-      keterangan: payment.keterangan,
+      keterangan: payment.keterangan || '',
       petugas: payment.petugas || mosqueProfile.bendaharaDKM || 'Sie Aset DKM',
       noKwitansi: `KW-SEWA-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(Math.floor(Math.random() * 900) + 100)}`,
-      transactionIdLinked: createdTrxId,
+      ...(createdTrxId ? { transactionIdLinked: createdTrxId } : {}),
       statusBayar: payment.statusBayar || 'lunas',
       sisaKurangBayar: payment.sisaKurangBayar || 0,
       createdAt: new Date().toISOString(),
@@ -1186,12 +1217,17 @@ export default function App() {
         const nextHistory = (t.riwayatPembayaran || []).filter((p) => p.id !== paymentId);
         const nextTotal = Math.max(0, (t.totalTerbayar || 0) - payNominal);
         const nextTerakhir = nextHistory.length > 0 ? nextHistory[0].tanggal : undefined;
-        return {
+        const nextTenant: LandTenant = {
           ...t,
           riwayatPembayaran: nextHistory,
           totalTerbayar: nextTotal,
-          terakhirBayar: nextTerakhir,
         };
+        if (nextTerakhir) {
+          nextTenant.terakhirBayar = nextTerakhir;
+        } else {
+          delete nextTenant.terakhirBayar;
+        }
+        return nextTenant;
       }
       return t;
     });
@@ -1393,6 +1429,12 @@ export default function App() {
       try {
         const found = await scanRecoverableMosqueAccounts();
         if (cancelled) return;
+        const activeEntry = currentUser?.uid ? found.find((a) => a.uid === currentUser.uid) : undefined;
+        // Never switch away if the active UID already holds real non-demo data
+        if (activeEntry && !activeEntry.isDemoOnly) {
+          setRecoverableBannerAccount(null);
+          return;
+        }
         const realCandidates = found.filter(
           (acc) => !acc.isDemoOnly && acc.uid !== currentUser?.uid
         );
@@ -1403,7 +1445,7 @@ export default function App() {
         const preferred =
           realCandidates.find((acc) => /Ma'?mur/i.test(acc.namaMasjid)) || realCandidates[0];
 
-        // If user is signed in with the exact same email AND currently only has demo transactions, auto-restore
+        // If user is signed in with the exact same email AND currently only has demo data locally & in cloud, auto-restore
         const hasOnlyDemoTrx = transactions.every((t) =>
           initialTransactions.some((d) => d.id === t.id)
         );
@@ -1411,7 +1453,8 @@ export default function App() {
           currentUser?.email &&
           preferred.email &&
           currentUser.email.toLowerCase() === preferred.email.toLowerCase() &&
-          hasOnlyDemoTrx
+          hasOnlyDemoTrx &&
+          (!activeEntry || activeEntry.isDemoOnly)
         ) {
           await switchAndLinkAccountUid(preferred.uid, currentUser.email);
           if (!cancelled) {

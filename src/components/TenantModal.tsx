@@ -121,7 +121,7 @@ export const TenantModal: React.FC<TenantModalProps> = ({
       return;
     }
 
-    onSave({
+    const payload: Omit<LandTenant, 'id'> = {
       unitId: formData.unitId || 'UNIT-SEWA',
       namaPenyewa: formData.namaPenyewa.trim(),
       nomorTelepon: formData.nomorTelepon.trim(),
@@ -140,8 +140,12 @@ export const TenantModal: React.FC<TenantModalProps> = ({
       posDanaTujuan: (formData.posDanaTujuan as FundCategory) || 'Kas Operasional',
       catatan: formData.catatan.trim(),
       totalTerbayar: editingTenant ? editingTenant.totalTerbayar : 0,
-      terakhirBayar: editingTenant ? editingTenant.terakhirBayar : undefined,
-    });
+    };
+    if (editingTenant?.terakhirBayar) {
+      payload.terakhirBayar = editingTenant.terakhirBayar;
+    }
+
+    onSave(payload);
 
     onClose();
   };
